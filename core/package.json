@@ -1,0 +1,9 @@
+{
+  "name": "@stuntnet/core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": "./index.ts",
+  "scripts": { "test": "vitest run" },
+  "dependencies": { "@stellar/stellar-sdk": "17.5.0" }
+}

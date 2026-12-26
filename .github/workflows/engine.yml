@@ -1,0 +1,67 @@
+name: Engine and sessions
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: macos-15
+    env:
+      RUSTUP_TOOLCHAIN: 1.94.1
+      CARGO_BUILD_JOBS: 4
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: rustup toolchain install 1.94.1 --profile minimal --target wasm32-wasip1,wasm32v1-none
+      - run: npm ci
+      - run: npm run engine-test
+      - name: Rebuild and compare the sample contract
+        run: |
+          curl -fsSL https://github.com/stellar/stellar-cli/releases/download/v30.1.0/stellar-cli-30.1.0-aarch64-apple-darwin.tar.gz -o "$RUNNER_TEMP/stellar.tar.gz"
+          echo "e3934674dbc787e9800f1a117b10184624eb54ba8c664407b848f81875d6c2da  $RUNNER_TEMP/stellar.tar.gz" | shasum -a 256 -c -
+          tar -xzf "$RUNNER_TEMP/stellar.tar.gz" -C "$RUNNER_TEMP" stellar
+          STELLAR="$RUNNER_TEMP/stellar" npm run example-test
+      - run: npm run core-typecheck
+      - run: npm run web-typecheck
+      - run: npm run web-build
+      - run: npx playwright install chromium
+      - run: npm run render -w web -- --offline
+
+  # Even the saved fixtures fetch contract code by hash on a clean runner.
+  recorded:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run core-test
+      - run: npm run rpc-test
+      - run: npm run accuracy
+      - run: npm run web-test
+
+  live:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run web-build
+      - run: npx playwright install chromium
+      - run: npm run web-render
+
+  pages:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: check
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/pages.yml

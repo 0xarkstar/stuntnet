@@ -1,0 +1,51 @@
+name: GitHub Pages
+on: workflow_call
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run web-build
+      - name: Include engine and web dependency notices
+        shell: bash
+        run: |
+          cp LICENSE THIRD_PARTY_NOTICES web/dist/
+          npm ls --parseable --all --omit=dev -w web | while IFS= read -r dir; do
+            [[ "$dir" == */node_modules/* ]] || continue
+            for file in "$dir"/{LICENSE,LICENCE,license,NOTICE}*; do
+              if [[ -f "$file" ]]; then
+                printf '\n%s\n' "${file##*/node_modules/}"
+                cat "$file"
+              fi
+            done
+          done > web/dist/web-notices.txt
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: web/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5

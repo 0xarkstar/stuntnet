@@ -1,0 +1,27 @@
+{
+  "name": "stuntnet",
+  "private": true,
+  "type": "module",
+  "workspaces": ["core", "rpc", "web"],
+  "engines": { "node": ">=22.12" },
+  "scripts": {
+    "demo": "npm run web-build && vite preview web --host 127.0.0.1",
+    "engine-test": "sh engine/build.sh --check",
+    "core-test": "npm test -w core",
+    "core-typecheck": "tsc --noEmit",
+    "rpc-test": "npm test -w rpc",
+    "web-test": "npm test -w web",
+    "web-typecheck": "npm run typecheck -w web",
+    "web-build": "npm run build -w web",
+    "web-render": "npm run render -w web",
+    "example-test": "sh examples/floor_swap/build.sh --check",
+    "accuracy": "tsx accuracy/replay.mjs",
+    "accuracy:fresh": "tsx accuracy/sample.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.12.0",
+    "tsx": "^4.20.0",
+    "typescript": "~5.9.3",
+    "vitest": "^4.0.0"
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "name": "@stuntnet/rpc",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": { "start": "tsx index.ts", "test": "vitest run" },
+  "dependencies": { "@stellar/stellar-sdk": "17.5.0", "@stuntnet/core": "0.1.0" }
+}
