@@ -3,7 +3,11 @@
 Stuntnet runs a private, writable copy of Stellar mainnet in your browser.
 You can rehearse a Soroban contract against live pools and balances without sending a transaction to mainnet.
 
-[Open Stuntnet](https://0xarkstar.github.io/stuntnet/)
+**[Open Stuntnet](https://0xarkstar.github.io/stuntnet/)**. No install, no wallet.
+
+https://github.com/user-attachments/assets/fcbe0174-7356-4b1d-9c2c-47f79a1c0ebd
+
+88 seconds, no sound. If it does not play, [download the film](https://github.com/0xarkstar/stuntnet/releases/download/film/stuntnet.mp4).
 
 ## Why rehearse?
 
