@@ -40,11 +40,57 @@ test('discovery batches the new keys and retains prior reads with provenance', a
   expect(next.ledgers).toHaveLength(2)
 })
 
+test('retries both busy providers after a pause, respecting Retry-After for each', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
+  const urls = ['https://one.invalid', 'https://two.invalid']
+  const fetch = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(new Response(null, { status: 429, headers: { 'Retry-After': '4' } }))
+    .mockResolvedValueOnce(new Response(null, { status: 503, headers: { 'Retry-After': 'Thu, 01 Jan 2026 00:00:02 GMT' } }))
+    .mockRejectedValueOnce(new TypeError('offline'))
+    .mockResolvedValueOnce(Response.json({ jsonrpc: '2.0', id: 1, result: { sequence: 7 } }))
+  try {
+    const pending = reader('mainnet', urls)('getLatestLedger').catch(error => error)
+    await vi.advanceTimersByTimeAsync(1999)
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual(urls)
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([...urls, urls[1]])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(await pending).toEqual({ sequence: 7 })
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([...urls, urls[1], urls[0]])
+  } finally { fetch.mockRestore(); vi.useRealTimers() }
+})
+
+test('cancelling during the retry pause stops both reads', async () => {
+  vi.useFakeTimers()
+  const controller = new AbortController()
+  const fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new TypeError('offline'))
+  try {
+    const pending = reader('mainnet', undefined, controller.signal)('getLedgerEntries')
+    const done = expect(pending).rejects.toMatchObject({ name: 'RpcUnavailable' })
+    await vi.advanceTimersByTimeAsync(100)
+    expect(fetch).toHaveBeenCalledTimes(2)
+    controller.abort()
+    await done
+    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(vi.getTimerCount()).toBe(0)
+  } finally { fetch.mockRestore(); vi.useRealTimers() }
+})
+
+test('never retries earlier than instructed to fit a read deadline', async () => {
+  const fetch = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValue(new Response(null, { status: 429, headers: { 'Retry-After': '60' } }))
+  try {
+    await expect(reader('mainnet')('getLedgerEntries')).rejects.toThrow('429')
+    expect(fetch).toHaveBeenCalledTimes(2)
+  } finally { fetch.mockRestore() }
+})
+
 test('only reads, retries HTTP 429 and stops at the second provider', async () => {
   const call = reader('mainnet', ['https://one.invalid', 'https://two.invalid', 'https://three.invalid'])
   const fetch = vi.spyOn(globalThis, 'fetch')
     .mockResolvedValueOnce(new Response(null, { status: 429 }))
-    .mockResolvedValueOnce(Response.json({ result: { sequence: 2 } }))
+    .mockResolvedValueOnce(Response.json({ jsonrpc: '2.0', id: 1, result: { sequence: 2 } }))
     .mockImplementation(async () => new Response(null, { status: 429 }))
   try {
     await expect(call('sendTransaction' as never)).rejects.toThrow('Read-only')
@@ -52,33 +98,97 @@ test('only reads, retries HTTP 429 and stops at the second provider', async () =
     expect(await call('getLatestLedger')).toEqual({ sequence: 2 })
     await expect(call('getLedgerEntries')).rejects.toThrow('429')
     expect(fetch.mock.calls.map(([url]) => url)).toEqual([
-      'https://one.invalid', 'https://two.invalid', 'https://one.invalid', 'https://two.invalid'
+      'https://one.invalid', 'https://two.invalid', 'https://two.invalid', 'https://one.invalid',
+      'https://two.invalid', 'https://one.invalid'
     ])
   } finally { fetch.mockRestore() }
 })
 
 test('falls back on transport failures, timeouts and 5xx, preserving the last failure', async () => {
-  const call = reader('mainnet', ['https://one.invalid', 'https://two.invalid'])
+  const urls = ['https://one.invalid', 'https://two.invalid']
   const fetch = vi.spyOn(globalThis, 'fetch')
   try {
     for (const failure of [new TypeError('offline'), new DOMException('timeout', 'TimeoutError'), 503]) {
+      const call = reader('mainnet', urls)
       if (typeof failure === 'number') fetch.mockResolvedValueOnce(new Response(null, { status: failure }))
       else fetch.mockRejectedValueOnce(failure)
-      fetch.mockResolvedValueOnce(Response.json({ result: { sequence: 4 } }))
+      fetch.mockResolvedValueOnce(Response.json({ jsonrpc: '2.0', id: 1, result: { sequence: 4 } }))
       await expect(call('getLatestLedger')).resolves.toEqual({ sequence: 4 })
-      expect(fetch).toHaveBeenLastCalledWith('https://two.invalid', expect.anything())
+      expect(fetch.mock.calls.slice(-2).map(([url]) => url)).toEqual(urls)
     }
-    fetch.mockRejectedValueOnce(new TypeError('offline')).mockResolvedValueOnce(new Response(null, { status: 502 }))
+    const call = reader('mainnet', urls)
+    for (let i = 0; i < 2; i++) {
+      fetch.mockRejectedValueOnce(new TypeError('offline')).mockResolvedValueOnce(new Response(null, { status: 502 }))
+    }
     await expect(call('getLedgerEntries')).rejects.toThrow('502')
     fetch.mockResolvedValueOnce(new Response(null, { status: 400 }))
     await expect(call('getLatestLedger')).rejects.toThrow('400')
-    fetch.mockResolvedValueOnce(Response.json({ error: { code: -1 } }))
+    fetch.mockImplementation(async () => Response.json({ jsonrpc: '2.0', id: 1, error: { code: -1, message: 'bad request' } }))
     await expect(call('getLatestLedger')).rejects.toThrow('RPC failed')
-    expect(fetch).toHaveBeenCalledTimes(10)
+    expect(fetch).toHaveBeenCalledTimes(15)
   } finally { fetch.mockRestore() }
 })
 
-test('marks only exhausted transport, timeout, rate limit and server failures as unavailable', async () => {
+test('asks the second provider after a 403 or a JSON-RPC error', async () => {
+  const urls = ['https://one.invalid', 'https://two.invalid']
+  const fetch = vi.spyOn(globalThis, 'fetch')
+  try {
+    for (const failure of [new Response(null, { status: 403 }),
+      Response.json({ jsonrpc: '2.0', id: 1, error: { code: -32000, message: 'unavailable' } })]) {
+      fetch.mockClear().mockResolvedValueOnce(failure)
+        .mockResolvedValueOnce(Response.json({ jsonrpc: '2.0', id: 1, result: { latestLedger: 7 } }))
+      await expect(reader('mainnet', urls)('getLedgerEntries')).resolves.toEqual({ latestLedger: 7 })
+      expect(fetch.mock.calls.map(([url]) => url)).toEqual(urls)
+    }
+  } finally { fetch.mockRestore() }
+})
+
+test('invalid replies fail over without exposing the response body', async () => {
+  const fetch = vi.spyOn(globalThis, 'fetch')
+  try {
+    for (const bad of ['<html>maintenance</html>', 'null', '{"result":{"sequence":4}}',
+      '{"jsonrpc":"2.0","id":2,"result":{}}', '{"jsonrpc":"2.0","id":1,"result":{}}']) {
+      fetch.mockResolvedValueOnce(new Response(bad))
+        .mockResolvedValueOnce(Response.json({ jsonrpc: '2.0', id: 1, result: { sequence: 5 } }))
+      await expect(reader('mainnet')('getLatestLedger')).resolves.toEqual({ sequence: 5 })
+    }
+    fetch.mockImplementation(async () => new Response('<html>maintenance</html>'))
+    await expect(reader('mainnet')('getLatestLedger')).rejects.toMatchObject({
+      name: 'RpcUnavailable', message: 'Invalid RPC response'
+    })
+  } finally { fetch.mockRestore() }
+})
+
+test('a slow provider does not hold up a good reply, and the loser is cancelled', async () => {
+  vi.useFakeTimers()
+  const fetch = vi.spyOn(globalThis, 'fetch')
+    .mockImplementationOnce((_, init) => new Promise((_, reject) => {
+      init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason))
+    }))
+    .mockResolvedValueOnce(Response.json({ jsonrpc: '2.0', id: 1, result: { sequence: 5 } }))
+  try {
+    const pending = reader('mainnet')('getLatestLedger')
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(fetch).toHaveBeenCalledTimes(2)
+    await expect(pending).resolves.toEqual({ sequence: 5 })
+    expect(fetch.mock.calls[0][1]?.signal?.aborted).toBe(true)
+  } finally { fetch.mockRestore(); vi.useRealTimers() }
+})
+
+test('a cancelled session stops the current read and skips the next provider', async () => {
+  const controller = new AbortController()
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation((_, init) => new Promise((_, reject) => {
+    init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason))
+  }))
+  try {
+    const pending = reader('mainnet', undefined, controller.signal)('getLatestLedger')
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ name: 'RpcUnavailable' })
+    expect(fetch).toHaveBeenCalledTimes(1)
+  } finally { fetch.mockRestore() }
+})
+
+test('distinguishes exhausted providers from an invalid request', async () => {
   const fetch = vi.spyOn(globalThis, 'fetch')
   try {
     for (const failure of [new TypeError('offline'), new DOMException('slow', 'TimeoutError'), 429, 503]) {
@@ -86,7 +196,7 @@ test('marks only exhausted transport, timeout, rate limit and server failures as
       if (typeof failure === 'number') fetch.mockResolvedValue(new Response(null, { status: failure }))
       else fetch.mockRejectedValue(failure)
       await expect(reader('mainnet')('getLatestLedger')).rejects.toMatchObject({ name: 'RpcUnavailable' })
-      expect(fetch).toHaveBeenCalledTimes(2)
+      expect(fetch).toHaveBeenCalledTimes(4)
     }
     fetch.mockResolvedValue(new Response(null, { status: 400 }))
     await expect(reader('mainnet')('getLatestLedger')).rejects.toMatchObject({ name: 'Error' })
@@ -100,6 +210,6 @@ test('a failed read during a call rejects instead of losing the RPC error name',
   try {
     await expect(session.call({ contract: xlm, fn: 'balance', args: [user], as: user }))
       .rejects.toMatchObject({ name: 'RpcUnavailable' })
-    expect(fetch).toHaveBeenCalledTimes(2)
+    expect(fetch).toHaveBeenCalledTimes(4)
   } finally { fetch.mockRestore() }
 })

@@ -7,8 +7,13 @@ import { balanceChanges, override } from './balances.ts'
 import { type Action, advanceClock, pack, unpack } from './world.ts'
 import { invoke } from './wasm.ts'
 
+// A price and a balance panel often open together. Share just the in-flight
+// mainnet header and settings request, never the sessions or their state.
+let opening: ReturnType<typeof pin> | undefined
 export async function createSession(options: Options = {}) {
-  const { ledger, fetchState } = await pin(options)
+  const pending = Object.keys(options).length ? pin(options)
+    : opening ??= pin(options).finally(() => { opening = undefined })
+  const { ledger, fetchState } = await pending
   return new Session(options.network ?? 'mainnet', ledger, fetchState)
 }
 
@@ -42,6 +47,8 @@ export class Session {
 
   constructor(readonly network: Network, private info: Ledger, private fetchState: FetchState) {}
   get ledger() { return this.info.seq }
+  get entryCount() { return Object.keys(this.sources).length }
+  get ledgers() { return [...new Set(Object.values(this.sources))] }
   get protocol() { return this.info.protocol }
   get closeTime() { return this.info.time }
   get history() { return this.steps.map(s => ({ ...s.item })) }
@@ -63,10 +70,10 @@ export class Session {
     }))
   }
 
-  static async importWorld(encoded: string, options: Options = {}) {
-    const world = await unpack(encoded, options)
+  static async importWorld(encoded: string, options: Options = {}, shared?: FetchState) {
+    const world = await unpack(encoded, options, shared)
     const { network, initial, base, sources, actions } = world
-    const session = new Session(network, initial, stateReader(reader(network, options.rpcUrls)))
+    const session = new Session(network, initial, shared ?? stateReader(reader(network, options.rpcUrls, options.signal)))
     session.base = base
     session.sources = sources
     for (const { item, writes } of actions) {
@@ -82,13 +89,19 @@ export class Session {
     return task
   }
 
-  private async fetch(keys: string[]) {
+  private async fetch(keys: string[], refresh = false) {
     for (let i = 0; i < keys.length; i += 200) {
       const batch = keys.slice(i, i + 200)
-      const { base, seq } = await this.fetchState(batch)
-      Object.assign(this.base, base)
-      for (const k of batch) this.sources[k] = seq
+      const result = await this.fetchState(batch, refresh)
+      Object.assign(this.base, result.base)
+      for (const k of batch) this.sources[k] = 'sources' in result ? result.sources[k] : result.seq
     }
+  }
+  /** Re-read the same keys together, without local writes or changes to this session. */
+  async reread() {
+    const fresh = new Session(this.network, this.info, this.fetchState)
+    await fresh.fetch(Object.keys(this.sources), true)
+    return fresh
   }
   async getEntries(keys: string[]) {
     const unknown = [...new Set(keys)].filter(k => !Object.hasOwn(this.overlay, k) && !Object.hasOwn(this.base, k))
@@ -107,18 +120,31 @@ export class Session {
     const src = source(as)
     // Discovery, preview and commit share a seed until the next saved step.
     const seed = base64(hash(this.info.network + ':' + this.steps.length))
+    const discover = async (keys: string[], refresh = false) => {
+      try {
+        await this.fetch(keys, refresh)
+      } catch (error) {
+        // A retry must not inherit a partial footprint as established state.
+        for (const key of Object.keys(this.base)) {
+          if (initial.has(key)) continue
+          delete this.base[key]
+          delete this.sources[key]
+        }
+        throw error
+      }
+    }
     let fresh = false
     for (;;) {
       const r = await invoke({ ...this.info, src, hf, seed, base: this.base, overlay })
       if (r.miss?.length) {
-        await this.fetch(r.miss)
+        await discover(r.miss)
         fresh = false
         continue
       }
       // Keep established reads stable. Re-read the whole newly discovered set together.
       const added = Object.keys(this.base).filter(k => !initial.has(k))
       if (!fresh && added.length > 1) {
-        await this.fetch(added)
+        await discover(added, true)
         fresh = true
         continue
       }
@@ -229,7 +255,7 @@ export class Session {
       if (e instanceof RpcUnavailable) throw e
       out.error = e instanceof Error ? e.message : 'Invocation failed'
     }
-    out.ledgers = [...new Set(Object.values(this.sources))]
+    out.ledgers = this.ledgers
     out.mixed = out.ledgers.length > 1
     out.ms = performance.now() - start
     return out

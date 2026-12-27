@@ -29,7 +29,7 @@ test('two swaps survive a ledger change, fetching code by hash only', async () =
       expect(entry.data.type).toBe('contractCode')
       return { key, xdr: enc(entry.data), lastModifiedLedgerSeq: snapshot.seq + 1000, liveUntilLedgerSeq: snapshot.seq + 2000 }
     })
-    return Response.json({ result: { entries, latestLedger: snapshot.seq + 1000 } })
+    return Response.json({ jsonrpc: '2.0', id: 1, result: { entries, latestLedger: snapshot.seq + 1000 } })
   })
   try {
     const restored = await importWorld(saved)
@@ -97,7 +97,7 @@ test('loads the network budget again on import and rejects user-supplied limits'
   const rpc = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_, options) => {
     const { method, params } = JSON.parse(String(options?.body))
     if (method === 'getLatestLedger') {
-      return Response.json({ result: {
+      return Response.json({ jsonrpc: '2.0', id: 1, result: {
         headerXdr: enc(header), sequence: header.ledgerSeq, protocolVersion: header.ledgerVersion,
         closeTime: String(header.scpValue.closeTime)
       } })
@@ -108,10 +108,13 @@ test('loads the network budget again on import and rejects user-supplied limits'
       const entry = xdr.LedgerEntry.fromXDR(settings.base[key][0], 'base64')
       return { key, xdr: enc(entry.data), lastModifiedLedgerSeq: entry.lastModifiedLedgerSeq }
     })
-    return Response.json({ result: { entries, latestLedger: settings.seq } })
+    return Response.json({ jsonrpc: '2.0', id: 1, result: { entries, latestLedger: settings.seq } })
   })
   try {
-    const session = await createSession()
+    const [session, other] = await Promise.all([createSession(), createSession()])
+    expect(rpc).toHaveBeenCalledTimes(2)
+    other.advance(5)
+    expect(session.ledger).toBe(header.ledgerSeq)
     const saved = await session.exportWorld()
     const restored = await importWorld(saved)
     expect(await restored.exportWorld()).toBe(saved)

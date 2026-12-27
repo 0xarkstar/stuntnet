@@ -1,5 +1,6 @@
 .home > .setup { background: var(--pale); border: var(--line); padding: 28px 30px; }
-.home .file { overflow-wrap: anywhere; }
+.home .intro:has(.file) { container-type: inline-size; }
+.home .file { font-size: clamp(28px, 9.75cqi, 95px); overflow-wrap: anywhere; }
 .pick { display: grid; align-content: stretch; gap: 22px; min-height: 420px; min-width: 0; }
 .home .pick .network { border: var(--line); background: var(--pale); }
 .drop { display: grid; justify-items: center; align-content: center; gap: 12px; padding: 32px 20px; border: 2px dashed var(--ink); background: var(--pale); text-align: center; cursor: pointer; }
@@ -7,7 +8,7 @@
 .drop:hover { border-style: solid; }
 .drop:focus-within { outline: 3px solid #fff; outline-offset: 2px; box-shadow: 0 0 0 7px var(--ink); }
 .drop input { position: absolute; opacity: 0; width: 1px; height: 1px; }
-.paste { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 18px; align-items: end; }
+.paste { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 18px; align-items: end; }
 .paste label { grid-column: 1 / -1; font-weight: 650; font-size: 16px; }
 :is(.field, .paste) :is(input, select, textarea), .money { display: block; width: 100%; min-width: 0; font-size: 17px; font-weight: 600; background: none; border: 0; border-bottom: var(--line); border-radius: 0; padding: 8px 2px; }
 ::placeholder { color: var(--ink); opacity: .7; }
@@ -26,7 +27,6 @@ summary::after { content: ''; width: 6px; height: 6px; margin: -4px 4px 0 10px; 
 .workspace > section { padding: 28px 34px; min-width: 0; }
 .workspace > .call { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-content: start; justify-items: start; }
 .call > :is(.fields, .caller) { width: 100%; }
-.call > .tag { margin-bottom: -10px; }
 #fn { appearance: none; max-width: 100%; border: 0; border-bottom: var(--line); border-radius: 0; padding: 4px 34px 6px 0; font-size: clamp(22px, 2.15vw, 40px); font-weight: 850; font-stretch: 120%; letter-spacing: -.045em; text-overflow: ellipsis; background: linear-gradient(45deg, transparent 50%, var(--ink) 50%) right 14px center / 8px 8px no-repeat, linear-gradient(-45deg, transparent 50%, var(--ink) 50%) right 6px center / 8px 8px no-repeat; }
 #who { white-space: nowrap; }
 #fn option { font: 500 16px Arial, sans-serif; background: #fff; }
@@ -39,6 +39,8 @@ summary::after { content: ''; width: 6px; height: 6px; margin: -4px 4px 0 10px; 
 .fields { display: grid; grid-template-columns: 1fr 1fr; gap: 16px 24px; }
 .fields :is(.address, .json) { grid-column: 1 / -1; }
 .field { display: flex; flex-direction: column; justify-content: end; min-width: 0; }
+.field :is(input, select, textarea) { margin-top: 8px; }
+.field input + small { margin-top: 8px; }
 .field span { font-weight: 700; font-size: 16px; }
 .field em { font-style: normal; font-weight: 500; }
 .field small { font-size: 15px; overflow-wrap: anywhere; }

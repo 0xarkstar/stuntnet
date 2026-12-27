@@ -53,10 +53,10 @@ function refreshStrip() {
 }
 
 let request = 0
-async function refreshPrice() {
+async function refreshPrice(op: 'mainnet' | 'quote' = 'mainnet') {
   const id = ++request
   try {
-    const r = await run('mainnet')
+    const r = await run(op)
     if (request !== id) return
     state.mainnet = r
     priceError = ''
@@ -247,9 +247,10 @@ app.addEventListener('click', e => {
 function enter() {
   if (onIncident()) return incident.enter(location.hash === '#swap')
   if (onBench()) {
-    void refreshPrice()
+    void refreshPrice('quote')
     return workbench.enter(location.hash.startsWith('#w=') ? location.hash.slice(3) : undefined)
   }
+  incident.preload()
   if (state.world) void refreshPrice()
   else void load().catch(() => {})
 }

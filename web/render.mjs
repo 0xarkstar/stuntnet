@@ -7,6 +7,8 @@ import { gunzipSync, gzipSync } from 'node:zlib'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isCode } from '../core/test/code.ts'
+import { reader } from '../core/state.ts'
+import { replayKeys } from './src/comet.ts'
 import { replace, restore } from './test/recording.ts'
 import { workbench } from './test/workbench.mjs'
 import { chromium } from 'playwright'
@@ -25,16 +27,22 @@ const tape = record || !existsSync(saved) ? { head: null, entries: {} } : JSON.p
 const comet = /^AAAAB(4q8KJEwNcB0Ee1dE05r|9c1wzlfWVEBcs9c)/
 const fetched = {}
 
-async function answer(route) {
+const answer = route => answerAt(route, tape.head.sequence)
+async function answerAt(route, latestLedger) {
   const request = route.request(), { id, method, params } = request.postDataJSON()
   const missing = (params.keys ?? []).filter(k => comet.test(k) && !fetched[k])
   if (!offline && missing.length) {
-    const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method, params: { keys: missing } })
-    const res = await fetch(request.url(), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body })
-    for (const e of (await res.json()).result.entries) fetched[e.key] = e
+    // Pass a refused read back to the page so its reader tries the next provider.
+    try {
+      const result = await reader('mainnet', [request.url()])('getLedgerEntries', { keys: missing })
+      for (const e of result.entries) fetched[e.key] = e
+    } catch (error) {
+      console.warn(step, 'Comet code read failed at', new URL(request.url()).host, error.message)
+      return route.abort()
+    }
   }
   const entries = (params.keys ?? []).map(k => tape.entries[k] ?? fetched[k]).filter(Boolean)
-  const result = method === 'getLatestLedger' ? tape.head : { entries, latestLedger: tape.head.sequence }
+  const result = method === 'getLatestLedger' ? tape.head : { entries, latestLedger }
   return route.fulfill({ json: { jsonrpc: '2.0', id, result }, headers: { 'Access-Control-Allow-Origin': '*' } })
 }
 async function save(response) {
@@ -74,9 +82,42 @@ function contrast() {
   return faint
 }
 
+// RPC calls originate in the worker. Keep only the host and method, never payloads or share links.
+const traces = new Map()
+function trace(page) {
+  const requests = new Map()
+  traces.set(page, requests)
+  page.once('close', () => traces.delete(page))
+  page.on('request', r => {
+    if (rpc.test(r.url()) && r.method() === 'POST') {
+      requests.set(r, { host: new URL(r.url()).host, method: r.postDataJSON().method, start: Date.now(), status: 'pending' })
+    }
+  })
+  page.on('response', r => {
+    const entry = requests.get(r.request())
+    if (entry) entry.status = r.status()
+  })
+  function finish(r) {
+    const entry = requests.get(r)
+    if (!entry) return
+    entry.end = Date.now()
+    if (r.failure() && entry.status === 'pending') entry.status = r.failure().errorText
+  }
+  page.on('requestfinished', finish)
+  page.on('requestfailed', finish)
+}
+
+function reads(page, live, name, start, limit) {
+  const count = traces.get(page).size
+  console.log(live ? 'live' : 'saved', name, count, 'POSTs in', Date.now() - start, 'ms')
+  // Live requests include extra attempts on slow or busy providers.
+  if (!live && count > limit) throw Error(name + ' exceeded ' + limit + ' POSTs')
+}
+
 async function open([width, height], live) {
   const context = await browser.newContext({ viewport: { width, height }, acceptDownloads: true })
   const page = await context.newPage()
+  trace(page)
   const errors = []
   page.on('pageerror', e => errors.push(e.message))
   page.on('console', m => m.type() === 'error' && errors.push(m.text()))
@@ -154,6 +195,7 @@ async function incident(size, live) {
   const t = await open(size, live)
   const { page } = t
   const text = async s => (await page.locator(s).innerText()).replace(/\s+/g, ' ').trim()
+  const start = Date.now()
   // One click from the start screen to the result.
   await page.goto(url)
   await page.getByRole('link', { name: 'Make the same swap' }).press('Enter')
@@ -161,7 +203,9 @@ async function incident(size, live) {
   await t.check('comet loading')
   await t.shot('comet-loading')
   const waiting = await page.locator('.meter').boundingBox()
-  await page.locator('#fixed').waitFor({ timeout: 60000 })
+  await page.locator('#fixed, #retry, #same:not([aria-disabled])').waitFor({ timeout: 16000 })
+  if (!await page.locator('#fixed').isVisible()) throw Error('The first swap failed')
+  reads(page, live, 'August replay', start, 12)
   const broken = [await text('#records'), await text('#held')]
   const [records, held] = broken.map(s => Number(s.replace(/\D/g, '')))
   if (held - records !== 101000) throw Error('Unexpected gap: ' + broken)
@@ -177,7 +221,7 @@ async function incident(size, live) {
   await t.check('comet broken')
   await t.shot('comet-broken')
   await page.locator('#fixed').press('Enter')
-  await page.locator('h1', { hasText: 'The fix refused it' }).waitFor()
+  await page.locator('h1', { hasText: 'The fix refused it' }).waitFor({ timeout: 16000 })
   if (!(await text('.lead')).includes('ErrSameToken')) throw Error('Not refused by name: ' + await text('.lead'))
   if (await text('#records') !== await text('#held')) throw Error('The fixed pool lost count')
   await t.check('comet fixed')
@@ -188,7 +232,15 @@ async function incident(size, live) {
   if (await text('#records') !== '778,230' || await text('#gap') !== '0') throw Error('Undo did not restore the pool')
   await t.check('comet')
   await t.shot('comet')
-  // The header link shows the pool before the swap, and the swap runs from there too.
+  // The header link must renew the original pool reading even with a staged copy.
+  if (!live) {
+    await page.locator('.mark').click()
+    await page.locator('.hero').waitFor()
+    const next = tape.head.sequence + 100
+    await page.context().route(rpc, route => answerAt(route, next))
+    await page.locator('nav a[href="#comet"]').click()
+    await page.locator('.strip .fine', { hasText: next.toLocaleString('en-US') }).waitFor({ timeout: 5000 })
+  }
   await page.locator('#same').press('Enter')
   await page.locator('#fixed').waitFor()
   if (await text('#records') !== broken[0]) throw Error('The second swap differs')
@@ -208,14 +260,18 @@ async function bench(size, live) {
   const choose = (p, name) => p.locator('#fn').selectOption(name)
   const read = () => page.locator('.source', { hasText: 'Mainnet read at' }).waitFor({ timeout: 60000 })
   const usdc = () => page.locator('.results tr:has-text("Caller USDC") td').allInnerTexts()
-  await page.goto(url + '#workbench')
+  const start = Date.now()
+  await page.goto(url)
+  await page.locator('nav a[href="#workbench"]').click()
   await page.evaluate(() => document.fonts.ready)
   await t.check('home')
   await t.shot('workbench-start')
 
   await page.locator('#sample').press('Enter')
   await page.locator('#run').waitFor({ timeout: 60000 })
+  reads(page, live, 'first sample', start, 16)
   await read()
+  reads(page, live, 'sample with comparison', start, 16)
   await t.check('ready')
   await t.shot('workbench-ready')
   if (await page.locator('#sell').inputValue() !== '5,000') throw Error('The sample does not start with 5,000 USDC')
@@ -381,6 +437,29 @@ async function testnet() {
   if (out) await page.locator('.testnet').screenshot({ path: join(out, 'testnet-390x844.png') })
   await t.close()
 }
+async function slowSample() {
+  const t = await open(sizes[0], false)
+  const { page } = t
+  const slow = async route => {
+    await new Promise(resolve => setTimeout(resolve, 5400))
+    await answer(route)
+  }
+  await page.context().route(rpc, slow)
+  await page.goto(url + '#workbench')
+  const start = Date.now()
+  await page.locator('#sample').click()
+  await page.locator('#run, .home .status.bad').waitFor({ timeout: 15500 })
+  console.log('slow sample in', Date.now() - start, 'ms')
+  if (!await page.locator('#run').isVisible()) {
+    const message = await page.locator('.home .status.bad').innerText()
+    if (message !== 'The public Stellar server did not answer. Try again.') throw Error(message)
+    await page.context().unroute(rpc, slow)
+    await page.locator('#sample').click()
+    await page.locator('#run').waitFor({ timeout: 5000 })
+  }
+  await t.close()
+}
+
 async function limited(size) {
   const t = await open(size, false)
   const { page } = t
@@ -396,18 +475,29 @@ async function limited(size) {
   if (!(await page.locator('.lead').innerText()).includes('limiting requests')) throw Error('No reason for the failed read')
   if (out) await page.screenshot({ path: join(out, `comet-error-${size[0]}x${size[1]}.png`) })
   await page.context().unroute(rpc)
+  // Fail after the initial reading. A manual retry must start with fresh values.
+  const retry = page.getByRole('button', { name: 'Read it again' })
+  await page.context().route(rpc, r => r.request().postDataJSON().params.keys?.length === 1 ? busy(r) : answer(r))
+  await retry.click()
+  await page.locator('h1', { hasText: 'Couldn’t read the pool' }).waitFor()
+  await page.context().unroute(rpc)
   await page.context().route(rpc, answer)
-  await page.getByRole('button', { name: 'Read it again' }).click()
+  const before = traces.get(page).size
+  await retry.click()
   await page.locator('#same').waitFor()
+  const retried = [...traces.get(page).keys()].slice(before)
+  if (!retried.some(r => r.postDataJSON().params.keys?.includes(replayKeys[0]))) throw Error('Retry reused the pool reading')
 
-  // Swap and undo once, so the copy holds all it needs for the second swap.
+  // Both swaps work after setup even when the fresh mainnet reading fails.
+  await page.context().unroute(rpc)
+  await page.context().route(rpc, busy)
   await page.locator('#same').click()
+  await page.locator('#fixed').click({ timeout: 16000 })
+  await page.locator('.lead', { hasText: 'ErrSameToken' }).waitFor({ timeout: 16000 })
   await page.locator('#again').click()
   await page.locator('#same').waitFor()
 
   // A reading that cannot be renewed stays, and is called saved.
-  await page.context().unroute(rpc)
-  await page.context().route(rpc, busy)
   await page.locator('#same').click()
   await page.locator('.strip', { hasText: 'Saved reading' }).waitFor()
   await page.context().unroute(rpc)
@@ -420,29 +510,69 @@ async function limited(size) {
   console.log('rate limit, retry and saved reading at', size[0])
 }
 
+let step = `saved workbench inputs ${sizes[2][0]}`
+async function flows(size, live) {
+  const checks = [whale, bench, incident]
+  const run = async check => {
+    try {
+      await check(size, live)
+    } catch (error) {
+      step = `${live ? 'live' : 'saved'} ${check.name} ${size[0]}`
+      throw error
+    }
+  }
+  // Keep the workbench's live comparisons out of the other two pages' opening burst.
+  if (record) {
+    for (const check of checks) await run(check)
+  } else if (live) {
+    await Promise.all([run(whale), run(incident)])
+    await run(bench)
+  } else await Promise.all(checks.map(run))
+}
+
 async function render() {
   if (record) {
-    await whale(sizes[0], true)
-    await bench(sizes[0], true)
-    await incident(sizes[0], true)
+    await flows(sizes[0], true)
+    step = 'save recording'
     writeFileSync(saved, gzipSync(JSON.stringify(tape)))
   }
+  step = 'restore recording'
   await restore(tape.entries)
-  for (const size of sizes) {
-    await whale(size, false)
-    await bench(size, false)
-    await incident(size, false)
+  // Finish any live code download before counting the saved page's requests.
+  const keys = replayKeys.filter(k => comet.test(k) && !fetched[k])
+  if (keys.length) {
+    const result = await reader('mainnet')('getLedgerEntries', { keys })
+    for (const e of result.entries) fetched[e.key] = e
   }
-  if (!record) await Promise.all([[bench], [whale, incident]].map(async checks => {
-    for (const size of sizes) for (const check of checks) await check(size, true)
-  }))
-  if (!record) for (const size of sizes) await limited(size)
-  if (process.argv.includes('--testnet')) await testnet()
+  for (const size of sizes) await flows(size, false)
+  if (!record) {
+    step = 'slow sample and retry'
+    await slowSample()
+    for (const size of sizes) await flows(size, true)
+    for (const size of sizes) {
+      step = `rate limit ${size[0]}`
+      await limited(size)
+    }
+  }
+  if (process.argv.includes('--testnet')) {
+    step = 'testnet'
+    await testnet()
+  }
 }
 
 try {
   if (!record) await workbench(await open(sizes[2], false), url)
   if (!offline) await render()
+} catch (error) {
+  console.error('Failed:', step)
+  const now = Date.now()
+  for (const [page, requests] of traces) {
+    console.error('Page:', await page.evaluate(() => document.body.innerText).catch(e => e.message))
+    for (const { host, method, start, end, status } of requests.values()) {
+      console.error(host, method, status, (end ?? now) - start + 'ms')
+    }
+  }
+  throw error
 } finally {
   await browser.close()
   await server.close()

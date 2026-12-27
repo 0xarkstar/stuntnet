@@ -53,13 +53,17 @@ Use a Worker for long-running browser sessions.
   memory limits, and both host cost tables. Public endpoints
   serve current state. Keys first discovered later can be newer than that
   header. The session caches absence, values and TTLs. On network failure,
-  timeout, HTTP 429 or HTTP 5xx it tries a second provider if configured.
+  timeout, HTTP 403, 429 or 5xx, or a JSON-RPC error it tries a second
+  provider if configured.
   Only the first two URLs are used. If all attempts fail this way, the
   operation rejects with an error named `RpcUnavailable`, including during
   a call or preview.
 - Discovery treats unknown keys as absent temporarily and discards the
   speculative result. Newly discovered keys are read together again in
   batches of up to 200. Previously cached keys remain stable.
+  The page shares pending reads and replies up to five seconds old across
+  copies. If a batch spans ledgers it reads that batch again. Discovery’s
+  joint read and the mainnet comparison always go to the network.
 - `readLedgers` maps each base64 LedgerKey in the final call footprint to
   the RPC ledger that supplied its value or absence. A local write or
   deletion reads as `null`. This excludes speculative reads. Results list
@@ -107,7 +111,7 @@ validity and fees are outside the host call. See [local RPC](rpc.md).
 ## Sharing
 
 Export stores the original ledger context, reads, deletions, TTLs, local
-uploads and undo history in gzip and base64url. Existing network code is
+uploads, call return values and undo history in gzip and base64url. Existing network code is
 fetched by hash and checked on import. The original metadata and TTL are
 retained. Import fails if that code is unavailable. Sessions created with
 network budgets reload the limits and cost tables from RPC on import,
@@ -121,4 +125,5 @@ state and uploads. A URL may exceed browser or proxy limits. Uncompressed
 JSON and reloaded code each have a 16 MiB import budget. Shared data is
 readable and editable by anyone with the string. Validation checks format,
 key consistency and code hashes. It cannot prove anyone's balances or the
-origin of the snapshot.
+origin of the snapshot. Opening a shared copy displays stored call results
+without rerunning the calls. Those results are unverified.

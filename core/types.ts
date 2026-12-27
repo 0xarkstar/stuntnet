@@ -15,6 +15,7 @@ export class DeploymentError extends Error {
 export type Network = 'mainnet' | 'testnet'
 export interface Options {
   rpcUrls?: string[]
+  signal?: AbortSignal
   network?: Network
   /** Local RPC network for deriving contract IDs. */
   passphrase?: string

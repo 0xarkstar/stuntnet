@@ -108,17 +108,20 @@ export function view() {
 }
 
 let building: Promise<void> | undefined
-function build() {
+function build(fresh = false) {
   if (building) return building
   state.error = ''
   const timer = setTimeout(() => { state.slow = true; paint() }, 9000)
-  return building = run('comet').then(s => {
+  return building = run('comet', fresh).then(s => {
     state.stage = s
     state.stale = false
   }, e => {
     building = undefined
     throw e
   }).finally(() => { clearTimeout(timer); state.slow = false })
+}
+export function preload() {
+  void build().catch(e => { state.error = trouble(e) })
 }
 async function act(id: string, work: () => Promise<void>) {
   if (state.busy) return
@@ -145,7 +148,7 @@ async function recheck() {
 }
 
 const actions: Record<string, () => Promise<void>> = {
-  async retry() { await build() },
+  async retry() { await build(true) },
   async same() {
     wanted = false
     await build()
@@ -170,10 +173,12 @@ const actions: Record<string, () => Promise<void>> = {
 let wanted = false
 /** The start screen's button swaps at once. The header link shows the pool before. */
 export function enter(swap: boolean) {
+  // A preload can have finished long before the visitor opened the replay.
+  if (state.stage && (!swap || state.old)) void recheck()
   wanted = swap && !!state.busy
   if (swap) { if (!state.old) void act('same', actions.same) }
   else if (state.old) void act('again', actions.again)
-  else if (!state.stage) void act('retry', actions.retry)
+  else if (!state.stage) void act('retry', () => build())
 }
 export function connect(app: HTMLElement, render: (moved?: boolean) => void, strip: () => void) {
   paint = render

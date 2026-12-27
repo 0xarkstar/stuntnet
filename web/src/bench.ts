@@ -1,9 +1,11 @@
-import { contract as sdk, Contract, scValToNative, xdr } from '@stellar/stellar-sdk'
+import { contract as sdk, Contract, hash, scValToNative, xdr } from '@stellar/stellar-sdk'
 import { createSession, DeploymentError, importWorld, known, soroswap, usdc, xlm, type CallResult, type HistoryItem, type Session } from '@stuntnet/core'
+import type { FetchState } from '../../core/state.ts'
 import { describe, loadSpec } from '../../core/spec.ts'
 import { explain, type Failure, type Problem } from './errors.ts'
 import { amount, short } from './format.ts'
 import { fields, show, toArgs, type Field } from './spec.ts'
+import { balanceKeys, codeKey, instance, pool, sampleKeys } from './hints.ts'
 import { holders, unit, unreachable } from './common.ts'
 
 export interface Fn { name: string, doc: string, outputs: string[], fields: Field[] }
@@ -11,7 +13,7 @@ export interface Fn { name: string, doc: string, outputs: string[], fields: Fiel
 export interface Loaded { address: string, name: string, fns: Fn[], own: boolean, token?: Token }
 export interface Token { symbol: string, decimals: number }
 export interface Row { asset: string, address: string, who: string, symbol: string, decimals: number, before: string, after: string }
-export interface Step { title: string, text: string }
+export interface Step { title: string, text: string, rows?: Row[] }
 export interface Outcome {
   value?: string, hint?: string, scaled?: string, problem?: Problem, rows: Row[]
   events: { from: string, topics: string, data: string }[]
@@ -40,11 +42,12 @@ export class Bench {
   private raw = new Map<string, sdk.Spec>()
   private tokens = new Map<string, Promise<Token>>()
   private names = new Map<string, string>(known.map(k => [k.address, k.name]))
+    .set(pool, 'Soroswap pool')
   private own = new Map<string, Uint8Array>()
   constructor(readonly session: Session) {}
 
-  static async open(world?: string) {
-    return new Bench(await (world !== undefined ? importWorld(world, { network: 'mainnet' }) : createSession()))
+  static async open(world?: string, shared?: FetchState) {
+    return new Bench(await (world !== undefined ? importWorld(world, { network: 'mainnet' }, shared) : createSession()))
   }
   get info() { return { ledger: this.session.ledger, time: this.session.closeTime * 1000 } }
 
@@ -148,7 +151,8 @@ export class Bench {
     }
     const caller = r.changes.map((c, i) => ({ ...c, ...out.rows[i] })).filter(c => c.address === as)
     if (typeof r.value === 'bigint') {
-      const matches = caller.filter(c => c.delta === r.value)
+      let matches = caller.filter(c => c.delta === r.value)
+      if (!matches.length) matches = caller.filter(c => c.delta < 0n && -c.delta === r.value)
       if (matches.length === 1) {
         const { delta, decimals, symbol } = matches[0]
         out.hint = `${decimal(delta < 0n ? -delta : delta, decimals)} ${symbol} ${delta < 0n ? 'paid' : 'received'}`
@@ -201,7 +205,7 @@ export class Bench {
       outcome = { rows: [], events: [], text: '', reads: 0, ms: 0 }
       await this.summarize(outcome, { ...saved, changes }, h.as, h.contract, fn)
       const result = outcome.value === undefined || outcome.text.startsWith('Returned') ? outcome.text : outcome.text + ' · Returned ' + outcome.value
-      steps.push({ title: h.fn, text: `${result} · ${this.name(h.contract)} by ${short(h.as)}` })
+      steps.push({ title: h.fn, text: `${result} · ${this.name(h.contract)} by ${short(h.as)}`, rows: outcome.rows })
       for (const row of outcome.rows) {
         const key = row.asset + row.address
         const before = balances.get(key)?.before ?? row.before
@@ -249,6 +253,7 @@ export class Bench {
 
   /** The sample: sell USDC for XLM, with a floor just below what 100 USDC gets now. */
   async sample(wasm: Uint8Array) {
+    await this.session.getEntries([...sampleKeys(holders[0]), codeKey(hash(wasm))])
     const hundred = 100n * unit
     const quoted = await this.session.preview({
       as: holders[0], contract: soroswap, fn: 'router_get_amounts_out', args: [hundred, [usdc, xlm]]
@@ -265,15 +270,24 @@ export class Bench {
 
 /** The same balances on mainnet now, from a session without our changes. */
 export async function onMainnet(rows: Row[]) {
-  const fresh = await createSession()
-  const values = []
-  for (const { asset, address, decimals } of rows) {
-    values.push(await fresh.balance(asset, address).then(v => decimal(v, decimals), e => {
-      if (unreachable(e)) throw e
-      return 'none'
-    }))
+  let fresh = await createSession()
+  await fresh.getEntries(rows.flatMap(r => [instance(r.asset), ...balanceKeys(r.asset, r.address)]))
+  for (let pass = 1; ; pass++) {
+    const count = fresh.entryCount
+    const values = []
+    for (const { asset, address, decimals } of rows) {
+      values.push(await fresh.balance(asset, address).then(v => decimal(v, decimals), e => {
+        if (unreachable(e)) throw e
+        return 'none'
+      }))
+    }
+    // A balance can discover another trustline or new contract code. Recompute every row together.
+    if (fresh.entryCount === count || pass === 3) {
+      const ledgers = fresh.ledgers
+      return { values, ledger: Math.min(...ledgers), lastLedger: Math.max(...ledgers), at: Date.now() }
+    }
+    fresh = await fresh.reread()
   }
-  return { values, ledger: fresh.ledger, at: Date.now() }
 }
 
 export function constructorFields(wasm: Uint8Array) {

@@ -2,9 +2,9 @@ import { readFileSync } from 'node:fs'
 import { gunzipSync, gzipSync } from 'node:zlib'
 import { contract, xdr } from '@stellar/stellar-sdk'
 import { usdc, xlm } from '@stuntnet/core'
-import { beforeAll, describe, expect, it } from 'vitest'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { Bench, decimal, onMainnet } from '../src/bench.ts'
-import { holders } from '../src/common.ts'
+import { holders, unit } from '../src/common.ts'
 import { trouble } from '../src/format.ts'
 import { fields, show, toArgs } from '../src/spec.ts'
 import { translate } from '../src/testnet.ts'
@@ -48,6 +48,7 @@ describe('the sample contract on recorded mainnet state', () => {
     expect(steps[1].text).toContain(sold.text)
     expect(outcome).toMatchObject({ value: sold.value, hint: sold.hint })
     expect(rows.map(r => r.after)).toEqual(sold.rows.map(r => r.after))
+    expect(rows.map(r => r.who)).toEqual(sold.rows.map(r => r.who))
     expect(loaded).toMatchObject({ address, own: true })
     expect(await other.wasm(address)).toEqual(wasm)
     expect((await quote(other)).value).toBe((await quote(b)).value)
@@ -63,6 +64,28 @@ describe('the sample contract on recorded mainnet state', () => {
     const sale = await b.run(address, 'swap_with_floor', [as, '1000000000'], as)
     expect.soft(sale.hint).toBe(sale.text.split('got ')[1] + ' received')
     expect(quote.hint).toBeUndefined()
+  })
+
+  it('labels a deposit that returns the amount the caller paid', async () => {
+    const b = await Bench.open()
+    const { address } = await b.deploy(file('../../core/test/add.wasm'), as, [], 'vault.wasm')
+    const payment = await b.session.preview({ contract: usdc, fn: 'transfer', args: [as, address, 10000000n], as })
+    vi.spyOn(b.session, 'call').mockResolvedValueOnce({ ...payment, value: 10000000n })
+    const deposit = await b.run(usdc, 'transfer', [as, address, '10000000'], as)
+    expect(deposit.hint).toBe('1.00 USDC paid')
+  })
+
+  it('shows the received asset when both sides of a swap match the return value', async () => {
+    const b = await Bench.open()
+    const { loaded: { address } } = await b.sample(wasm)
+    const sale = { contract: address, fn: 'swap_with_floor', args: [as, unit], as }
+    const result = await b.session.preview(sale)
+    const changes = result.changes.map(c => {
+      const delta = c.delta > 0n ? unit : -unit
+      return { ...c, delta, after: c.before + delta }
+    })
+    vi.spyOn(b.session, 'call').mockResolvedValueOnce({ ...result, changes, value: unit })
+    expect((await b.run(address, sale.fn, [as, String(unit)], as)).hint).toBe('1.00 XLM received')
   })
 
   it('keeps the balances of earlier calls when the last shared call only reads', async () => {

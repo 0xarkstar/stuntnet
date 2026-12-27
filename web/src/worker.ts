@@ -1,9 +1,18 @@
-import { createSession, type Session } from '@stuntnet/core'
+import { createSession, RpcUnavailable, type Session } from '@stuntnet/core'
+import type { FetchState } from '../../core/state.ts'
+import sampleUrl from '../../examples/floor_swap/floor_swap.wasm?url'
+import { copies } from './copies.ts'
+import { holders } from './common.ts'
+import { quoteKeys, sampleKeys } from './hints.ts'
 import { Bench, constructorFields, onMainnet, type Row } from './bench.ts'
-import { books, readPool, same, stage, type Stage } from './comet.ts'
+import { books, replayKeys, readPool, same, stage, type Stage } from './comet.ts'
 import { publish, translate } from './testnet.ts'
 import { load, price, sell, undo, type World } from './whale.ts'
 
+const page = copies()
+const setupTime = 14000
+let sampleReads: FetchState | undefined
+const benchReads: FetchState = (keys, refresh) => (sampleReads ?? page.entries)(keys, refresh)
 let session: Session | undefined
 let world: World | undefined
 let bench: Promise<Bench> | undefined
@@ -14,7 +23,7 @@ function ready() {
   return [session, world.address] as const
 }
 function open() {
-  const opening = Bench.open()
+  const opening = page.open([], benchReads).then(s => new Bench(s))
   bench = opening
   opening.catch(() => { if (bench === opening) bench = undefined })
   return opening
@@ -22,22 +31,37 @@ function open() {
 /** The workbench has its own copy, apart from the whale's. */
 const copy = () => bench ?? open()
 
+async function prepared(keys: string[]) {
+  const s = await page.open(keys)
+  await s.getEntries(keys)
+  return s
+}
+
 type Say = (step: string) => void
 const ops = {
   async load() {
-    session = await createSession()
+    session = await prepared(sampleKeys(holders[0]))
     return world = await load(session)
   },
   sell: () => sell(...ready()),
   undo: () => undo(...ready()),
+  quote: async () => price(await prepared(quoteKeys)),
   /** A new session has no changes of ours, so this is mainnet as it is now. */
   mainnet: async () => price(await createSession()),
   original: async () => readPool(await createSession()),
 
-  async comet() {
-    const s = await createSession()
-    comet = { session: s, pools: await stage(s) }
-    return comet.pools
+  async comet(fresh = false) {
+    // One budget for the entire replay setup, including discovery and fallback reads.
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), setupTime)
+    try {
+      const source = fresh ? copies() : page
+      const session = await source.open(replayKeys, source.until(controller.signal))
+      comet = { session, pools: await stage(session) }
+      return comet.pools
+    } finally {
+      clearTimeout(timer)
+    }
   },
   async same(pool: 'old' | 'fixed') {
     if (!comet) throw Error('Not loaded')
@@ -53,7 +77,7 @@ const ops = {
 
   bench: async () => (await copy()).info,
   async openWorld(encoded: string) {
-    const b = await Bench.open(encoded)
+    const b = await Bench.open(encoded, benchReads)
     const story = await b.story()
     if (story.loaded && !story.loaded.fns.length) throw Error('This contract has no functions to call')
     bench = Promise.resolve(b)
@@ -63,7 +87,22 @@ const ops = {
   constructorFields: async (wasm: Uint8Array) => constructorFields(wasm),
   deploy: async ({ wasm, as, typed, name }: { wasm: Uint8Array, as: string, typed: string[], name: string }) =>
     (await copy()).deploy(wasm, as, typed, name),
-  sample: async (wasm: Uint8Array) => (await copy()).sample(wasm),
+  async sample() {
+    const signal = AbortSignal.timeout(setupTime)
+    sampleReads = page.until(signal)
+    try {
+      const [b, res] = await Promise.all([copy(), fetch(sampleUrl, { signal })])
+      if (!res.ok) throw Error('The sample could not be loaded')
+      const sample = await b.sample(new Uint8Array(await res.arrayBuffer()))
+      return { ...sample, info: b.info }
+    } catch (error) {
+      if (signal.aborted) throw new RpcUnavailable('RPC timed out')
+      throw error
+    } finally {
+      // The workbench survives a timeout, including when it came from a shared copy.
+      sampleReads = undefined
+    }
+  },
   sampleRows: async ({ caller, pool }: { caller: string, pool: string }) => (await copy()).sampleRows(caller, pool),
   run: async ({ id, fn, typed, as }: { id: string, fn: string, typed: string[], as: string }) =>
     (await copy()).run(id, fn, typed, as),

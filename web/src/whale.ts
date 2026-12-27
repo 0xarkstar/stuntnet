@@ -10,12 +10,17 @@ export interface Sale { sold: bigint, got: bigint, price: bigint }
 async function ask(s: Session, as: string, fn: string, args: unknown[]) {
   const r = await s.preview({ as, contract: soroswap, fn, args })
   if (!r.ok) throw Error(r.error)
-  return { value: r.value, ledger: Math.max(...r.ledgers) }
+  return { value: r.value, ledger: Math.max(...r.ledgers), keys: Object.keys(r.readLedgers) }
 }
+
+// Reuse only the quote's footprint. Each new copy reads the current values in one batch.
+let quoteKeys: string[] = []
 
 /** What the pool pays for one USDC, in stroops of XLM. */
 export async function price(s: Session, as = holders[0]): Promise<Reading> {
-  const { value, ledger } = await ask(s, as, 'router_get_amounts_out', [unit, [usdc, xlm]])
+  await s.getEntries(quoteKeys)
+  const { value, ledger, keys } = await ask(s, as, 'router_get_amounts_out', [unit, [usdc, xlm]])
+  quoteKeys = keys
   return { price: (value as bigint[])[1], ledger, at: Date.now() }
 }
 

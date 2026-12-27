@@ -1,6 +1,5 @@
 import './workbench.css'
 import { known } from '../../core/known.ts'
-import sampleUrl from '../../examples/floor_swap/floor_swap.wasm?url'
 import { arrow, network } from './art.ts'
 import type { Fn, Loaded, Outcome, Row, Step, Token } from './bench.ts'
 import { run } from './client.ts'
@@ -36,7 +35,7 @@ const state = {
   outcome: undefined as Outcome | undefined,
   rows: [] as Row[],
   /** Mainnet's balances by asset and address, as last read. */
-  mainnet: undefined as { values: Record<string, string>, ledger: number, at: number } | undefined,
+  mainnet: undefined as { values: Record<string, string>, ledger: number, lastLedger: number, at: number } | undefined,
   reading: '' as '' | 'now' | 'failed',
   testnet: undefined as Testnet | undefined,
   /** The id of a required field that was left empty. */
@@ -166,14 +165,15 @@ function result() {
 function balances() {
   const { rows, mainnet: m, reading } = state
   if (!rows.length) return ''
+  const source = m && (m.ledger === m.lastLedger ? `ledger ${ledger(m.ledger)}` : `ledgers ${ledger(m.ledger)} to ${ledger(m.lastLedger)}`)
   return `<table><caption class="tag">${state.pool && sentence() ? 'Soroswap balances' : 'Balances touched'}</caption>
     <thead><tr><th>Asset</th><th>Your copy</th><th>Mainnet</th></tr></thead>
     <tbody>${rows.map(r => `<tr><th>${esc(r.who.replace('Soroswap pool', 'Pool'))} ${esc(r.symbol)}</th>
       <td><small>${r.before === r.after ? '' : `<span class="was">was </span>${r.before}`}</small> <b>${r.after}</b></td>
       <td class="onmain">${m?.values[cell(r)] ?? (reading === 'failed' ? 'not read' : '…')}</td></tr>`).join('')}</tbody></table>
     <p class="source" role="status">${reading === 'now' ? 'Reading mainnet again…'
-      : reading === 'failed' ? m ? `Mainnet could not be read again. Saved values from ledger ${ledger(m.ledger)}, ${clock(m.at)}` : 'Mainnet could not be read.'
-      : m ? `Mainnet read at ledger ${ledger(m.ledger)}, ${clock(m.at)}` : ''}</p>`
+      : reading === 'failed' ? m ? `Mainnet could not be read again. Saved values from ${source}, ${clock(m.at)}` : 'Mainnet could not be read.'
+      : m ? `Mainnet read at ${source}, ${clock(m.at)}` : ''}</p>`
 }
 function testnet() {
   const t = state.testnet
@@ -283,12 +283,21 @@ async function act(id: string, work: () => Promise<boolean | void>) {
     h?.focus({ preventScroll: true })
     h?.closest('section')!.scrollIntoView({ block: 'nearest' })
   }
+  if (queued !== undefined) {
+    const world = queued
+    queued = undefined
+    if (location.hash === '#w=' + world) enter(world)
+  }
 }
 
 async function start() {
   state.info ??= await run('bench')
 }
 async function take(name: string, wasm: Uint8Array) {
+  if (state.broken) {
+    state.broken = ''
+    paint()
+  }
   const fields = await run('constructorFields', wasm)
   if (fields.length) {
     Object.assign(state, { loaded: undefined, pending: { name, wasm, fields, typed: fields.map(f => f.kind === 'address' && /^(owner|admin)$/.test(f.name) ? null : f.value) } })
@@ -331,7 +340,7 @@ async function compare() {
   const m = await run('onMainnet', rows).catch(() => undefined)
   if (state.rows !== rows) return
   state.reading = m ? '' : 'failed'
-  if (m) state.mainnet = { ledger: m.ledger, at: m.at, values: Object.fromEntries(rows.map((r, i) => [cell(r), m.values[i]])) }
+  if (m) state.mainnet = { ...m, values: Object.fromEntries(rows.map((r, i) => [cell(r), m.values[i]])) }
   paint()
 }
 /** The sample always shows the caller's and the pool's balances, changed or not. */
@@ -345,11 +354,8 @@ async function sampleRows(changed: Row[] = []) {
 
 const actions: Record<string, () => Promise<boolean | void>> = {
   async sample() {
-    await start()
-    const res = await fetch(sampleUrl)
-    if (!res.ok) throw Error('The sample could not be loaded')
-    const { loaded, typed, pool } = await run('sample', new Uint8Array(await res.arrayBuffer()))
-    Object.assign(state, { sample: loaded.address, pool, caller: holders[0], sell: large })
+    const { loaded, typed, pool, info } = await run('sample')
+    Object.assign(state, { info, sample: loaded.address, pool, caller: holders[0], sell: large })
     state.built[loaded.address] = typed
     show(loaded, 'swap_with_floor')
     added(loaded)
@@ -393,7 +399,7 @@ const actions: Record<string, () => Promise<boolean | void>> = {
     state.outcome = outcome
     const title = own === 'swap_with_floor' ? `Sell ${sell} USDC` : own ? `Price for ${sell} USDC` : f.name
     const text = own === 'quote' && outcome.scaled ? `Returned ${outcome.scaled} XLM per USDC` : outcome.text
-    state.steps.push({ title, text, bad: !!outcome.problem })
+    state.steps.push({ title, text, bad: !!outcome.problem, rows: outcome.rows })
     if (own && outcome.problem && sell === large) state.sell = '100'
     if (outcome.problem && !own) state.rows = []
     else state.rows = own ? await sampleRows(outcome.rows) : outcome.rows
@@ -405,7 +411,10 @@ const actions: Record<string, () => Promise<boolean | void>> = {
     const [undone] = state.steps.splice(i)
     state.outcome = undefined
     state.undone = `Undone: ${undone.title}. Your copy is as it was before.`
-    return stillThere()
+    return stillThere(undone.rows?.map(r => ({
+      ...r, after: r.before,
+      who: r.who === 'Caller' && r.address !== state.caller.trim() ? 'Account ' + short(r.address) : r.who
+    })))
   },
   async reset() {
     await run('reset')
@@ -449,18 +458,23 @@ const actions: Record<string, () => Promise<boolean | void>> = {
   }
 }
 /** Undoing a deployment removes the contract that was open. */
-async function stillThere() {
+async function stillThere(restored: Row[] = []) {
   const c = state.loaded!
   if (c.own && !await run('contract', c.address).catch(() => undefined)) {
     Object.assign(state, { loaded: undefined, testnet: undefined, rows: [], note: state.undone, undone: '' })
     return true
   }
-  state.rows = await sampleRows()
+  state.rows = sentence() ? await sampleRows(restored) : restored
   if (state.rows.length) void compare()
 }
 
 let entered: string | undefined
+let queued: string | undefined
 export function enter(world?: string) {
+  if (state.busy) {
+    queued = world
+    return
+  }
   if (world === undefined || world === entered) return
   void act('restore', async () => {
     const moved = await restore(world)

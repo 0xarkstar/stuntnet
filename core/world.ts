@@ -1,5 +1,5 @@
 import { hash, StrKey, xdr } from '@stellar/stellar-sdk'
-import { base64, enc, networkId, networkSettings, reader, stateReader } from './state.ts'
+import { type FetchState, base64, enc, networkId, networkSettings, reader, stateReader } from './state.ts'
 import { InputError, type HistoryItem, type Ledger, type Network, type Options, type State } from './types.ts'
 
 export interface Action {
@@ -146,7 +146,7 @@ async function parse(encoded: string) {
   return JSON.parse(json + decoder.decode())
 }
 
-export async function unpack(encoded: string, options: Options): Promise<World> {
+export async function unpack(encoded: string, options: Options, shared?: FetchState): Promise<World> {
   const world = await parse(encoded)
   record(world)
   const { version, network, initial, base, sources, actions } = world
@@ -197,7 +197,7 @@ export async function unpack(encoded: string, options: Options): Promise<World> 
       clock = advanceClock(clock, item.seconds)
     }
   }
-  const fetchState = stateReader(reader(network, options.rpcUrls))
+  const fetchState = shared ?? stateReader(reader(network, options.rpcUrls, options.signal))
   if (initial.budget) initial.budget = (await networkSettings(fetchState)).budget
   const keys = [...needed.keys()]
   let restoredBytes = 0
