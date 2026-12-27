@@ -12,3 +12,15 @@ export const known = [
   { name: 'USDC', address: usdc },
   { name: 'XLM', address: xlm },
 ] as const
+
+// Large USDC accounts on mainnet. The balance shown is always read live.
+export const holders = [
+  'GAFK7XFZHMLSNV7OJTBO7BAIZA66X6QIBV5RMZZYXK4Q7ZSO52J5C3WQ',
+  'GBYEQK4GKIQ6PW7YGM6SNN5SGKNJ2ZPOIOJ3RXAHHKHQAHV4I66TXO6S'
+]
+export const pool = 'CAM7DY53G63XA4AJRS24Z6VFYAFSSF76C3RZ45BE5YU3FQS5255OOABP'
+
+export const catalog = {
+  contracts: [...known, { name: 'Soroswap pool', address: pool }],
+  accounts: holders, units: 'USDC and XLM have 7 decimals. Check current balances before selling.'
+}

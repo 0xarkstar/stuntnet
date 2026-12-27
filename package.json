@@ -2,9 +2,12 @@
   "name": "stuntnet",
   "private": true,
   "type": "module",
-  "workspaces": ["core", "rpc", "web"],
+  "workspaces": ["core", "rpc", "web", "mcp"],
   "engines": { "node": ">=22.12" },
   "scripts": {
+    "mcp": "tsx mcp/index.ts",
+    "mcp-pack": "node mcp/pack.mjs",
+    "mcp-test": "npm run mcp-pack && node --import tsx --test mcp/test.mjs",
     "demo": "npm run web-build && vite preview web --host 127.0.0.1",
     "engine-test": "sh engine/build.sh --check",
     "core-test": "npm test -w core",

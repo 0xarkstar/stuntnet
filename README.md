@@ -1,13 +1,41 @@
 # Stuntnet
 
-Stuntnet runs a private, writable copy of Stellar mainnet in your browser.
-You can rehearse a Soroban contract against live pools and balances without sending a transaction to mainnet.
+https://github.com/user-attachments/assets/a9b199b5-60a0-4d2c-888e-3e5093f4447e
 
-**[Open Stuntnet](https://0xarkstar.github.io/stuntnet/)**. No install, no wallet.
+90 seconds, no sound. If it does not play, [download the film](https://github.com/0xarkstar/stuntnet/releases/download/film/stuntnet.mp4).
 
-https://github.com/user-attachments/assets/fcbe0174-7356-4b1d-9c2c-47f79a1c0ebd
+Your coding agent builds your Soroban contract and tries it against real pools and balances on a private, writable copy of Stellar mainnet.
+It can change the code, deploy the new version on the copy and repeat the calls.
+It sends you a link to [review the results in your browser](https://0xarkstar.github.io/stuntnet/) and check every step yourself.
 
-88 seconds, no sound. If it does not play, [download the film](https://github.com/0xarkstar/stuntnet/releases/download/film/stuntnet.mp4).
+## Connect your agent
+
+For Claude Code, run this in your project folder with Node.js 22.12 or later and npm.
+
+```sh
+claude mcp add --transport stdio stuntnet -- npx -y https://0xarkstar.github.io/stuntnet/mcp.tgz
+```
+
+[Copy the command for Codex or the settings for Cursor](https://0xarkstar.github.io/stuntnet/#connect), or see the [MCP tools and local setup](docs/agents.md).
+
+> Try this contract against the real Soroswap pool on a Stuntnet copy, fix any problems you find, and give me a link to review the trials.
+
+## [See what an agent found](https://0xarkstar.github.io/stuntnet/#saved)
+
+We wrote our [example swap contract](examples/naive_swap) without a minimum payout. Codex tested it on a private copy of Stellar mainnet, revised it and ran the trials again in 197 seconds.
+
+Selling 1,000 USDC paid 47% less per USDC than selling 1. An order still went through after a one-hour wait.
+With the changes, the contract refused the large sale at an 8,000 XLM minimum, rejected the hour-old order as expired and refused a USDC-to-USDC route at setup.
+
+![The saved run, its two sale sizes and the agent connection commands](web/public/start.png)
+
+Choose **Run all of it again**. The Soroban host in your browser starts with the saved reads and repeats the deployments, calls, clock changes and undos. The example includes its contract code and network settings, so you can disconnect after the page loads.
+**Expected** means the agent predicted acceptance or refusal. **Same** means your replay reproduced the saved result. An unexpected result can match.
+
+![The original and final versions side by side after the browser replayed all 64 steps](docs/report.png)
+
+Open **All steps** for the arguments, balances, errors and replay differences.
+Choose **Continue in workbench** to try the last version on the final copy. The testnet button opens a form where you can review the file's constructor arguments and translated addresses. Pressing **Deploy** there publishes the contract to public testnet with a temporary account.
 
 ## Why rehearse?
 
@@ -21,95 +49,42 @@ Your contract may never encounter the real pool or its price impact until it run
 * **YieldBlox, 22 Feb 2026.** [BlockSec reports over $10 million in losses](https://blocksec.com/blog/yieldblox-dao-incident-on-stellar-oracle-misconfiguration-enabled-a-10m-drain).
   This is background. Stuntnet cannot replay it because the price was moved on Stellar's classic order book.
 
-“Be able to recreate a state from mainnet.” That is the request in [Stellar Quickstart issue #625](https://github.com/stellar/quickstart/issues/625).
-It also describes choosing a block or syncing continuously. Stuntnet reads current entries as needed.
+## Try it by hand
 
-## Try it
+* [Replay the August swap](https://0xarkstar.github.io/stuntnet/#swap). A fresh pool running Comet's old code swaps 101,000 USDC for USDC. Its records fall 101,000 USDC below its balance. **Try the fixed code** returns `ErrSameToken` and leaves the balances in agreement.
+* Open the [workbench](https://0xarkstar.github.io/stuntnet/#workbench) and choose **Try our sample contract**. The [sample](examples/floor_swap/src/lib.rs) sets a floor using a live quote. Press **Run call** to sell 5,000 USDC, then **Retry with 100 USDC**. Look for `BelowFloor` on the larger sale and balance changes on the smaller one. Results depend on liquidity.
+* Drop a Soroban Wasm file or paste a [mainnet contract ID](docs/contracts.md). Pick a function and use **Act as** to choose a caller. Inspect results, events and balances beside mainnet's own. Undo changes, reset the copy or share it. Long copies become `.stuntnet` files you can drop on the workbench.
 
-1. Choose **Make the same swap**. The page swaps 101,000 USDC for USDC on a fresh pool that runs Comet's old code.
-   The pool's records end up 101,000 USDC below its balance. That is one swap. The incident's total loss was larger.
-   Choose **Try the fixed code**. It returns `ErrSameToken` and the balances still match.
+![A sample Soroswap sale with a price floor and balance changes](docs/workbench.png)
 
-![Comet's old code after the swap: the pool's records and its actual balance are 101,000 USDC apart](docs/comet.png)
+## Local RPC and browser
 
-2. Choose **Workbench**, then **Try our sample contract**.
-   The [sample](examples/floor_swap/src/lib.rs) sets a floor using a live quote.
-   Press **Run call** to sell 5,000 USDC, then **Retry with 100 USDC**.
-   Look for `BelowFloor` on the larger sale and balance changes on the smaller one. Results depend on liquidity.
-3. Drop a Soroban WASM file or paste a [mainnet contract ID](docs/contracts.md).
-   Pick a function, fill in its values and press **Run call**. Open **Act as** to call as another account.
-   Inspect the result, events and balances beside mainnet's own.
-   Use **Undo last change**, **Reset copy** or **Share this copy**. Open the link in another tab or drop the saved file.
-4. **Make me a whale** on the start screen sells a large holder's USDC into a small Soroswap pool. **Undo it** puts the price back.
-5. To use a script or the Stellar CLI, run `npm start -w rpc` and follow the [local RPC example](docs/rpc.md).
+Run `npm ci` from the repository root, then `npm start -w rpc` for a fresh copy at `http://127.0.0.1:8545`. Follow the [local RPC example](docs/rpc.md) to use it from a script or the Stellar CLI. The browser and the agent each have their own session.
 
-![Sample sale through Soroswap with a floor price and balance changes](docs/workbench.png)
+For the browser, run `npm run demo` and open the printed URL. Live state requires public Stellar RPC. No wallet is needed.
 
-## Run locally
+## Accuracy
 
-Use Node.js 22.12 or later and npm. From a clean clone run
+In a [replay of 50 mainnet transactions](docs/accuracy.md), all 50 return values and all 419 final ledger keys matched the transaction metadata.
 
-```sh
-npm ci && npm run demo
-```
-
-Open the printed local URL. The demo builds the page using the bundled host and sample WASM.
-Public Stellar RPC must be reachable. No wallet or configuration is needed.
-
-Run these checks from the root. The engine check needs [Rust 1.94.1](docs/dependencies.md).
-On the first run, `core-test`, `rpc-test` and `accuracy` download contract code by hash from public Stellar RPC and cache it in `target/contracts/`.
-The browser check uses Chromium and reads live state.
-For the offline workbench checks, run `npm run render -w web -- --offline` after building and installing Chromium.
-Pages waits for the offline checks. The recorded and live checks that use public Stellar RPC report separately.
+The [engine check](docs/dependencies.md) needs Rust 1.94.1. Recorded checks fetch contract code by hash into `target/contracts/`. Pages runs the offline browser checks. The live browser check runs separately.
 
 ```sh
 npm run engine-test
 npm run core-test && npm run core-typecheck && npm run rpc-test
-npm run accuracy
+npm run mcp-test && npm run accuracy
 npm run web-test && npm run web-typecheck && npm run web-build
 npx playwright install chromium
+npm run render -w web -- --offline
 npm run web-render
 ```
 
-CI also runs `npm run example-test` to rebuild the sample, compare it byte for byte with the bundled WASM and run its Rust tests.
-To run it locally, use Rust 1.94.1 with the `wasm32v1-none` target and Stellar CLI 30.1.0.
+## Limits and privacy
 
-## Testnet run
-
-On the sample, choose **Deploy to testnet**. Review the translated addresses before pressing **Deploy**.
-The page funds a temporary account, publishes the WASM and calls `quote` on public testnet.
-In this run, `quote(1000000000)` returned `86016869`. Testnet resets can remove these records.
-
-| Record | Testnet explorer |
-| --- | --- |
-| Contract | [`CATVKLZVIYYXPVM3C4XWQCRZFJJQFAF4KVKAW2ABF6QHPXDDFH5TZ5IR`](https://stellar.expert/explorer/testnet/contract/CATVKLZVIYYXPVM3C4XWQCRZFJJQFAF4KVKAW2ABF6QHPXDDFH5TZ5IR) |
-| Upload | [`ee2425ee90fe78464263761d19eba6b12941d04e69eafee10b9cd324d0538c9a`](https://stellar.expert/explorer/testnet/tx/ee2425ee90fe78464263761d19eba6b12941d04e69eafee10b9cd324d0538c9a) |
-| Create | [`6754f8940096e77353da899179f91b1001821d9571cd8568f015f1e74c47e3c4`](https://stellar.expert/explorer/testnet/tx/6754f8940096e77353da899179f91b1001821d9571cd8568f015f1e74c47e3c4) |
-| Quote | [`d5362b770caf608d0fe6a27093cdc22618ae748c197201a414f0c09a5928ef7f`](https://stellar.expert/explorer/testnet/tx/d5362b770caf608d0fe6a27093cdc22618ae748c197201a414f0c09a5928ef7f) |
-
-## How it works
-
-```text
-Browser form -> Web Worker -> Soroban host (WASI)
-                     |             |
-              read missing keys    keep writes in this tab
-                     v             v
-              Stellar RPC       session + undo history
-```
-
-The host runs contract code locally. Each call sees the changes from earlier successful calls.
-In a [replay of 50 mainnet transactions](docs/accuracy.md), all 50 return values and all 419 final ledger keys matched the transaction metadata.
-
-## What the copy represents
-
-* **Real.** The whale balance, pool state and contract code come from mainnet. Newly read keys can come from different ledgers.
-* **Staged.** You choose the caller. The Comet example seeds new pools with pre-incident reserves and tests one swap. It does not reconstruct the full loss.
-* **Missing.** A successful call cannot prove a signer would approve it. Fees, transaction admission and classic operations are outside the [session](docs/limits.md).
-
-## Responsible use
-
-Never enter a secret key. RPC providers see requested keys. Anyone with a shared copy can read and change it, including uploaded code.
-Keep sensitive work private. Report bugs privately to the contract team before sharing a reproduction.
+* Each accepted call changes the copy. Earlier reads stay fixed and new keys can come from later ledgers. Moving the clock runs no intervening transactions. A successful call cannot prove a signer would approve it. Fees, transaction admission and classic operations are outside the [session](docs/limits.md).
+* The Comet example stages pre-incident reserves and tests one swap. It does not reconstruct the full loss.
+* A shared link or file contains the Wasm, arguments, notes and ledger data. Anyone who has it can read and change it. Matching results cannot establish the snapshot's origin. Other shared copies may need public RPC to load network settings and code by hash.
+* Never enter a secret key. RPC providers see requested keys. Nothing is sent for execution on mainnet. Report bugs privately to the contract team before sharing a reproduction.
 
 ## Earlier work
 
@@ -117,9 +92,6 @@ Keep sensitive work private. Report bugs privately to the contract team before s
 * [roman-karpovich/kanatoko](https://github.com/roman-karpovich/kanatoko) captures a Rust scenario at one ledger for offline replay.
 * [Stellar's fork-testing guide](https://developers.stellar.org/docs/build/guides/testing/fork-testing) shows how to test with mainnet snapshots.
 * [Anvil](https://getfoundry.sh/anvil/) forks Ethereum locally. [Tenderly](https://docs.tenderly.co/virtual-environments/overview) hosts private forks with state controls.
-
-Stuntnet puts the Soroban host, contract forms and shareable session in a browser tab.
-The optional local server starts its own fresh copy for scripts and the Stellar CLI.
 
 ## License
 

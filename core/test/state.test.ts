@@ -1,4 +1,4 @@
-import { Address, xdr } from '@stellar/stellar-sdk'
+import { Address, Networks, xdr } from '@stellar/stellar-sdk'
 import { expect, test, vi } from 'vitest'
 import { Session, soroswap, usdc, xlm } from '../index.ts'
 import { enc, reader } from '../state.ts'
@@ -40,6 +40,37 @@ test('discovery batches the new keys and retains prior reads with provenance', a
   expect(next.ledgers).toHaveLength(2)
 })
 
+test('invalid health and network replies use the next provider', async () => {
+  const health = { status: 'healthy', latestLedger: 25, latestLedgerCloseTime: '123' }
+  const network = { passphrase: Networks.PUBLIC, protocolVersion: 30 }
+  const fetch = vi.spyOn(globalThis, 'fetch')
+  try {
+    for (const bad of [
+      { ...health, status: 'unhealthy' }, { ...health, latestLedger: 1.5 },
+      ...[undefined, null, false, '', '1.5', 1.5].map(latestLedgerCloseTime => ({ ...health, latestLedgerCloseTime }))
+    ]) {
+      fetch.mockClear().mockResolvedValueOnce(Response.json({ jsonrpc: '2.0', id: 1, result: bad }))
+        .mockResolvedValueOnce(Response.json({ jsonrpc: '2.0', id: 1, result: health }))
+      await expect(reader('mainnet')('getHealth')).resolves.toEqual(health)
+      expect(fetch).toHaveBeenCalledTimes(2)
+    }
+    fetch.mockResolvedValueOnce(Response.json({ jsonrpc: '2.0', id: 1, result: { ...network, protocolVersion: 1.5 } }))
+      .mockResolvedValueOnce(Response.json({ jsonrpc: '2.0', id: 1, result: network }))
+    await expect(reader('mainnet')('getNetwork')).resolves.toEqual(network)
+  } finally { fetch.mockRestore() }
+})
+
+test('a wrong network identifies the server without exposing URL parameters', async () => {
+  const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({
+    jsonrpc: '2.0', id: 1, result: { passphrase: Networks.PUBLIC, protocolVersion: 30 }
+  }))
+  try {
+    const call = reader('testnet', ['https://one.invalid/private?key=hidden', 'https://two.invalid'])
+    await expect(call('getNetwork')).rejects.toThrow(/one\.invalid.*testnet$/)
+    expect(fetch).toHaveBeenCalledTimes(1)
+  } finally { fetch.mockRestore() }
+})
+
 test('retries both busy providers after a pause, respecting Retry-After for each', async () => {
   vi.useFakeTimers()
   vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
@@ -48,7 +79,7 @@ test('retries both busy providers after a pause, respecting Retry-After for each
     .mockResolvedValueOnce(new Response(null, { status: 429, headers: { 'Retry-After': '4' } }))
     .mockResolvedValueOnce(new Response(null, { status: 503, headers: { 'Retry-After': 'Thu, 01 Jan 2026 00:00:02 GMT' } }))
     .mockRejectedValueOnce(new TypeError('offline'))
-    .mockResolvedValueOnce(Response.json({ jsonrpc: '2.0', id: 1, result: { sequence: 7 } }))
+    .mockResolvedValueOnce(Response.json({ jsonrpc: '2.0', id: 1, result: { sequence: 7, closeTime: '123' } }))
   try {
     const pending = reader('mainnet', urls)('getLatestLedger').catch(error => error)
     await vi.advanceTimersByTimeAsync(1999)
@@ -56,7 +87,7 @@ test('retries both busy providers after a pause, respecting Retry-After for each
     await vi.advanceTimersByTimeAsync(2000)
     expect(fetch.mock.calls.map(([url]) => url)).toEqual([...urls, urls[1]])
     await vi.advanceTimersByTimeAsync(1)
-    expect(await pending).toEqual({ sequence: 7 })
+    expect(await pending).toEqual({ sequence: 7, closeTime: '123' })
     expect(fetch.mock.calls.map(([url]) => url)).toEqual([...urls, urls[1], urls[0]])
   } finally { fetch.mockRestore(); vi.useRealTimers() }
 })
@@ -90,12 +121,12 @@ test('only reads, retries HTTP 429 and stops at the second provider', async () =
   const call = reader('mainnet', ['https://one.invalid', 'https://two.invalid', 'https://three.invalid'])
   const fetch = vi.spyOn(globalThis, 'fetch')
     .mockResolvedValueOnce(new Response(null, { status: 429 }))
-    .mockResolvedValueOnce(Response.json({ jsonrpc: '2.0', id: 1, result: { sequence: 2 } }))
+    .mockResolvedValueOnce(Response.json({ jsonrpc: '2.0', id: 1, result: { sequence: 2, closeTime: '123' } }))
     .mockImplementation(async () => new Response(null, { status: 429 }))
   try {
     await expect(call('sendTransaction' as never)).rejects.toThrow('Read-only')
     expect(fetch).not.toHaveBeenCalled()
-    expect(await call('getLatestLedger')).toEqual({ sequence: 2 })
+    expect(await call('getLatestLedger')).toEqual({ sequence: 2, closeTime: '123' })
     await expect(call('getLedgerEntries')).rejects.toThrow('429')
     expect(fetch.mock.calls.map(([url]) => url)).toEqual([
       'https://one.invalid', 'https://two.invalid', 'https://two.invalid', 'https://one.invalid',
@@ -112,8 +143,8 @@ test('falls back on transport failures, timeouts and 5xx, preserving the last fa
       const call = reader('mainnet', urls)
       if (typeof failure === 'number') fetch.mockResolvedValueOnce(new Response(null, { status: failure }))
       else fetch.mockRejectedValueOnce(failure)
-      fetch.mockResolvedValueOnce(Response.json({ jsonrpc: '2.0', id: 1, result: { sequence: 4 } }))
-      await expect(call('getLatestLedger')).resolves.toEqual({ sequence: 4 })
+      fetch.mockResolvedValueOnce(Response.json({ jsonrpc: '2.0', id: 1, result: { sequence: 4, closeTime: '123' } }))
+      await expect(call('getLatestLedger')).resolves.toEqual({ sequence: 4, closeTime: '123' })
       expect(fetch.mock.calls.slice(-2).map(([url]) => url)).toEqual(urls)
     }
     const call = reader('mainnet', urls)
@@ -149,8 +180,8 @@ test('invalid replies fail over without exposing the response body', async () =>
     for (const bad of ['<html>maintenance</html>', 'null', '{"result":{"sequence":4}}',
       '{"jsonrpc":"2.0","id":2,"result":{}}', '{"jsonrpc":"2.0","id":1,"result":{}}']) {
       fetch.mockResolvedValueOnce(new Response(bad))
-        .mockResolvedValueOnce(Response.json({ jsonrpc: '2.0', id: 1, result: { sequence: 5 } }))
-      await expect(reader('mainnet')('getLatestLedger')).resolves.toEqual({ sequence: 5 })
+        .mockResolvedValueOnce(Response.json({ jsonrpc: '2.0', id: 1, result: { sequence: 5, closeTime: '123' } }))
+      await expect(reader('mainnet')('getLatestLedger')).resolves.toEqual({ sequence: 5, closeTime: '123' })
     }
     fetch.mockImplementation(async () => new Response('<html>maintenance</html>'))
     await expect(reader('mainnet')('getLatestLedger')).rejects.toMatchObject({
@@ -165,12 +196,12 @@ test('a slow provider does not hold up a good reply, and the loser is cancelled'
     .mockImplementationOnce((_, init) => new Promise((_, reject) => {
       init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason))
     }))
-    .mockResolvedValueOnce(Response.json({ jsonrpc: '2.0', id: 1, result: { sequence: 5 } }))
+    .mockResolvedValueOnce(Response.json({ jsonrpc: '2.0', id: 1, result: { sequence: 5, closeTime: '123' } }))
   try {
     const pending = reader('mainnet')('getLatestLedger')
     await vi.advanceTimersByTimeAsync(1500)
     expect(fetch).toHaveBeenCalledTimes(2)
-    await expect(pending).resolves.toEqual({ sequence: 5 })
+    await expect(pending).resolves.toEqual({ sequence: 5, closeTime: '123' })
     expect(fetch.mock.calls[0][1]?.signal?.aborted).toBe(true)
   } finally { fetch.mockRestore(); vi.useRealTimers() }
 })

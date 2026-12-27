@@ -1,7 +1,7 @@
 import { contract as sdk, Contract, hash, scValToNative, xdr } from '@stellar/stellar-sdk'
 import { createSession, DeploymentError, importWorld, known, soroswap, usdc, xlm, type CallResult, type HistoryItem, type Session } from '@stuntnet/core'
-import type { FetchState } from '../../core/state.ts'
-import { describe, loadSpec } from '../../core/spec.ts'
+import type { FetchState } from '../core/state.ts'
+import { describe, loadSpec } from '../core/spec.ts'
 import { explain, type Failure, type Problem } from './errors.ts'
 import { amount, short } from './format.ts'
 import { fields, show, toArgs, type Field } from './spec.ts'
@@ -105,7 +105,7 @@ export class Bench {
     return this.load(address)
   }
 
-  private async token(id: string) {
+  async token(id: string) {
     let found = this.tokens.get(id)
     if (!found) {
       const ask = async (fn: string) => (await this.session.preview({ contract: id, fn, args: [], as: holders[0] })).value
@@ -127,6 +127,10 @@ export class Bench {
     const spec = this.raw.get(id)!
     const form = functions(spec).find(f => f.name === fn)!
     const r = await this.session.call({ contract: id, fn, args: toArgs(spec, fn, form.fields, typed), as })
+    return this.result(r, as, id, form)
+  }
+
+  async result(r: CallResult, as: string, id: string, form?: Fn): Promise<Outcome> {
     const out: Outcome = { rows: [], events: [], text: '', reads: r.reads, ms: Math.round(r.ms) }
     if (r.ok) {
       out.events = r.events.map(e => ({
@@ -180,7 +184,7 @@ export class Bench {
   }
 
   /** What an opened copy already contains. Taken from its history, not from text in the link. */
-  async story() {
+  async story(preferDeployment = false) {
     const { history } = this.session
     for (const h of history) {
       if (h.kind !== 'deploy' || this.own.has(h.contract)) continue
@@ -189,7 +193,8 @@ export class Bench {
       this.names.set(h.contract, 'Contract ' + short(h.contract))
     }
     const call = history.findLast(h => h.kind === 'call')
-    const last = call ?? history.findLast(h => h.kind === 'deploy')
+    const deploy = history.findLast(h => h.kind === 'deploy')
+    const last = preferDeployment ? deploy ?? call : call ?? deploy
     const loaded = last && await this.load(last.contract)
     const steps: Step[] = []
     const balances = new Map<string, Row>()
@@ -212,6 +217,7 @@ export class Bench {
         balances.set(key, { ...row, before, who: this.name(row.address, call?.as) })
       }
     }
+    if (preferDeployment && last?.kind === 'deploy' && call?.contract !== last.contract) return { steps, loaded, rows: [...balances.values()], caller: last.as }
     return { steps, loaded, outcome, rows: [...balances.values()], caller: call?.as, fn: call?.fn }
   }
   private step(h: HistoryItem): Step {
@@ -269,22 +275,27 @@ export class Bench {
 }
 
 /** The same balances on mainnet now, from a session without our changes. */
-export async function onMainnet(rows: Row[]) {
+export async function onMainnet(rows: Pick<Row, 'asset' | 'address' | 'decimals'>[]) {
   let fresh = await createSession()
   await fresh.getEntries(rows.flatMap(r => [instance(r.asset), ...balanceKeys(r.asset, r.address)]))
   for (let pass = 1; ; pass++) {
     const count = fresh.entryCount
+    const raw: (string | null)[] = []
     const values = []
     for (const { asset, address, decimals } of rows) {
-      values.push(await fresh.balance(asset, address).then(v => decimal(v, decimals), e => {
+      values.push(await fresh.balance(asset, address).then(v => {
+        raw.push(String(v))
+        return decimal(v, decimals)
+      }, e => {
         if (unreachable(e)) throw e
+        raw.push(null)
         return 'none'
       }))
     }
     // A balance can discover another trustline or new contract code. Recompute every row together.
     if (fresh.entryCount === count || pass === 3) {
       const ledgers = fresh.ledgers
-      return { values, ledger: Math.min(...ledgers), lastLedger: Math.max(...ledgers), at: Date.now() }
+      return { values, raw, ledger: Math.min(...ledgers), lastLedger: Math.max(...ledgers), at: Date.now() }
     }
     fresh = await fresh.reread()
   }

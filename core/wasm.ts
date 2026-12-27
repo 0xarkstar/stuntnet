@@ -12,12 +12,16 @@ async function load() {
   return WebAssembly.compile(await response.arrayBuffer())
 }
 
-// Each invocation gets its own memory, an empty environment and only stdio.
-export async function invoke(input: unknown): Promise<EngineResult> {
-  const module = await (compiled ??= load().catch(error => {
+export function engine() {
+  return compiled ??= load().catch(error => {
     compiled = undefined
     throw error
-  }))
+  })
+}
+
+// Each invocation gets its own memory, an empty environment and only stdio.
+export async function invoke(input: unknown): Promise<EngineResult> {
+  const module = await engine()
   const bytes = new TextEncoder().encode(JSON.stringify(input))
   let offset = 0, output = ''
   const decoder = new TextDecoder()

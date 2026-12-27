@@ -5,10 +5,11 @@ import { type FetchState, base64, enc, pin, reader, stateReader } from './state.
 import { contractError, constructorFailure, convert, describe, loadSpec } from './spec.ts'
 import { balanceChanges, override } from './balances.ts'
 import { type Action, advanceClock, pack, unpack } from './world.ts'
+import type { Report, TrialLog } from './report.ts'
 import { invoke } from './wasm.ts'
 
 // A price and a balance panel often open together. Share just the in-flight
-// mainnet header and settings request, never the sessions or their state.
+// mainnet clock, protocol and settings reads, never the sessions or their state.
 let opening: ReturnType<typeof pin> | undefined
 export async function createSession(options: Options = {}) {
   const pending = Object.keys(options).length ? pin(options)
@@ -33,6 +34,12 @@ function decodeEvent(raw: string): Event {
   }
 }
 
+function footprint(result: EngineResult) {
+  if (!result.resources) return []
+  const fp = xdr.SorobanResources.fromXDR(result.resources, 'base64').footprint
+  return [...fp.readOnly, ...fp.readWrite].map(enc)
+}
+
 interface Step extends Action {
   ledger: Ledger
   previous: State
@@ -45,7 +52,8 @@ export class Session {
   private steps: Step[] = []
   private pending: Promise<void> = Promise.resolve()
 
-  constructor(readonly network: Network, private info: Ledger, private fetchState: FetchState) {}
+  constructor(readonly network: Network, private info: Ledger, private fetchState: FetchState,
+    private singleLedger = false) {}
   get ledger() { return this.info.seq }
   get entryCount() { return Object.keys(this.sources).length }
   get ledgers() { return [...new Set(Object.values(this.sources))] }
@@ -63,10 +71,17 @@ export class Session {
     return balanceChanges(before, writes, this.network)
   }
 
-  exportWorld() {
+  private log?: TrialLog
+  get report(): Report | undefined {
+    if (!this.log) return
+    return structuredClone({ ...this.log, network: this.network, initial: this.steps[0]?.ledger ?? this.info,
+      base: this.base, sources: this.sources })
+  }
+
+  exportWorld(report = this.log) {
     return this.serialize(() => pack({
       initial: this.steps[0]?.ledger ?? this.info, network: this.network,
-      base: this.base, sources: this.sources, actions: this.steps
+      base: this.base, sources: this.sources, actions: this.steps, report
     }))
   }
 
@@ -74,6 +89,7 @@ export class Session {
     const world = await unpack(encoded, options, shared)
     const { network, initial, base, sources, actions } = world
     const session = new Session(network, initial, shared ?? stateReader(reader(network, options.rpcUrls, options.signal)))
+    session.log = world.report
     session.base = base
     session.sources = sources
     for (const { item, writes } of actions) {
@@ -122,7 +138,17 @@ export class Session {
     const seed = base64(hash(this.info.network + ':' + this.steps.length))
     const discover = async (keys: string[], refresh = false) => {
       try {
-        await this.fetch(keys, refresh)
+        if (!refresh || !this.singleLedger) return await this.fetch(keys, refresh)
+        // Verify cached inputs alongside new ones, without overwriting the
+        // snapshot an earlier trial will need for replay.
+        const joint = new Session(this.network, this.info, this.fetchState)
+        await joint.fetch(keys, true)
+        for (const key of keys) {
+          // If a live entry moved, keep both its old bytes and its ledger.
+          if (initial.has(key) && JSON.stringify(joint.base[key]) !== JSON.stringify(this.base[key])) continue
+          this.base[key] = joint.base[key]
+          this.sources[key] = joint.sources[key]
+        }
       } catch (error) {
         // A retry must not inherit a partial footprint as established state.
         for (const key of Object.keys(this.base)) {
@@ -143,8 +169,13 @@ export class Session {
       }
       // Keep established reads stable. Re-read the whole newly discovered set together.
       const added = Object.keys(this.base).filter(k => !initial.has(k))
-      if (!fresh && added.length > 1) {
-        await discover(added, true)
+      const keys = new Set(added)
+      if (this.singleLedger) {
+        for (const key of footprint(r)) if (!Object.hasOwn(overlay, key)) keys.add(key)
+      }
+      const mixed = this.singleLedger && new Set([...keys].map(k => this.sources[k])).size > 1
+      if (!fresh && (added.length > 1 || (mixed && added.length > 0))) {
+        await discover([...keys], true)
         fresh = true
         continue
       }
@@ -185,13 +216,13 @@ export class Session {
     })
   }
 
-  deploy({ wasm, as, constructorArgs = [] }: { wasm: Uint8Array, as: string, constructorArgs?: Call['args'] }) {
+  deploy({ wasm, as, constructorArgs = [], salt }: { wasm: Uint8Array, as: string, constructorArgs?: Call['args'], salt?: Uint8Array }) {
     return this.serialize(async () => {
       const args = Array.isArray(constructorArgs) && constructorArgs.every(xdr.ScVal.is)
         ? constructorArgs : convert(sdk.Spec.fromWasm(wasm), '__constructor', constructorArgs)
       const create = Operation.createCustomContract({
         address: new Address(as), wasmHash: hash(wasm), constructorArgs: args,
-        salt: crypto.getRandomValues(new Uint8Array(32))
+        salt: salt ?? crypto.getRandomValues(new Uint8Array(32))
       }).body
       if (create.type !== 'invokeHostFunction') throw Error('Expected contract creation')
       const upload = await this.run(enc(xdr.HostFunction.hostFunctionTypeUploadContractWasm(wasm)), as)
@@ -234,8 +265,7 @@ export class Session {
       const { auths, diagnostics, cpu, memory, writes, ttl, resources, ret } = result
       Object.assign(out, { auths, diagnostics, cpu, memory, entries: writes, ttl })
       if (resources) {
-        const fp = xdr.SorobanResources.fromXDR(resources, 'base64').footprint
-        const keys = [...fp.readOnly, ...fp.readWrite].map(enc)
+        const keys = footprint(result)
         out.reads = keys.length
         for (const key of keys) {
           out.readLedgers[key] = Object.hasOwn(this.overlay, key) ? null : this.sources[key]

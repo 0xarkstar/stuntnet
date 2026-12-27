@@ -1,5 +1,6 @@
 import { hash, Networks, xdr } from '@stellar/stellar-sdk'
-import { RpcUnavailable, type Ledger, type Network, type Options, type State } from './types.ts'
+import { z } from 'zod'
+import { InputError, RpcUnavailable, type Ledger, type Network, type Options, type State } from './types.ts'
 
 export const enc = (obj: { toXDR(format: 'base64'): string }) => obj.toXDR('base64')
 export function base64(bytes: Uint8Array) {
@@ -14,23 +15,38 @@ const defaults = {
   mainnet: ['https://mainnet.sorobanrpc.com', 'https://rpc.lightsail.network/'],
   testnet: ['https://soroban-testnet.stellar.org']
 }
+const passphrases = { mainnet: Networks.PUBLIC, testnet: Networks.TESTNET }
+const baseReserve = 5_000_000
+const closeTime = z.union([z.string().regex(/^\d+$/).transform(Number), z.number()])
+  .pipe(z.int().nonnegative().max(8_640_000_000_000))
+const replies = {
+  getLedgerEntries: z.object({ latestLedger: z.uint32(), entries: z.array(z.unknown()).nullish() }),
+  getLatestLedger: z.object({ sequence: z.uint32(), closeTime }),
+  getHealth: z.object({ status: z.literal('healthy'), latestLedger: z.uint32(), latestLedgerCloseTime: closeTime.optional() }),
+  getNetwork: z.object({ passphrase: z.string(), protocolVersion: z.uint32() })
+}
 type Row = {
   key: string, xdr: string, extXdr?: string, lastModifiedLedgerSeq: number, liveUntilLedgerSeq?: number
 }
-export function reader(network: Network, rpcUrls = defaults[network], signal?: AbortSignal) {
+type Method = keyof typeof replies
+export function reader(network: Network, rpcUrls?: string[], signal?: AbortSignal) {
+  const read = requests(network, rpcUrls, signal)
+  return async (method: Method, params = {}) => (await read(method, params)).result
+}
+function requests(network: Network, rpcUrls = defaults[network], signal?: AbortSignal) {
   const urls = rpcUrls.slice(0, 2)
   if (!urls.length) throw Error('Missing RPC URL')
-  return async (method: 'getLedgerEntries' | 'getLatestLedger', params = {}) => {
-    if (!['getLedgerEntries', 'getLatestLedger'].includes(method)) throw Error('Read-only RPC')
+  return async (method: Method, params = {}) => {
+    if (typeof method !== 'string' || !Object.hasOwn(replies, method)) throw Error('Read-only RPC')
     const payload = JSON.stringify({ jsonrpc: '2.0', id: 1, method, params })
     const stop = new AbortController()
-    // The latest ledger includes several megabytes of metadata even when only the header is needed.
-    const timeout = method === 'getLatestLedger' ? 10000 : 6000
+    const timeout = 6000
     const expires = Date.now() + timeout
     const signals = [stop.signal, AbortSignal.timeout(timeout)]
     if (signal) signals.push(signal)
     const deadline = AbortSignal.any(signals)
     let failure: unknown
+    let legacy: { url: string, result: unknown } | undefined
     const retryAt = new Map<string, number>()
     function pause(ms: number) {
       return new Promise<undefined>(resolve => {
@@ -69,10 +85,16 @@ export function reader(network: Network, rpcUrls = defaults[network], signal?: A
         failure = Error('RPC failed for ' + method)
         return
       }
-      const expected = method === 'getLatestLedger' ? Number.isInteger(result?.sequence)
-        : Number.isInteger(result?.latestLedger) && (result.entries == null || Array.isArray(result.entries))
-      if (!valid || error !== undefined || !expected) {
+      if (!valid || error !== undefined || !replies[method].safeParse(result).success) {
         failure = Error('Invalid RPC response')
+        return
+      }
+      if (method === 'getNetwork' && result.passphrase !== passphrases[network]) {
+        throw new InputError('RPC server ' + new URL(url, globalThis.location?.href).host + ' does not serve ' + network)
+      }
+      if (method === 'getHealth' && result.latestLedgerCloseTime === undefined) {
+        // Prefer a complete health reply from the other provider over downloading a full ledger.
+        legacy ??= { url, result }
         return
       }
       return { url, result }
@@ -88,7 +110,7 @@ export function reader(network: Network, rpcUrls = defaults[network], signal?: A
       return await Promise.race([first, second]) ?? await first ?? await second
     }
     try {
-      let reply = await attempt(urls)
+      let reply = await attempt(urls) ?? legacy
       if (!reply && urls.length === 2 && !deadline.aborted) {
         // Retry once inside the original deadline, starting with the first available server.
         const earliest = Date.now() + 500
@@ -96,12 +118,12 @@ export function reader(network: Network, rpcUrls = defaults[network], signal?: A
         const next = urls.filter(url => ready(url) < expires).sort((a, b) => ready(a) - ready(b))
         if (next.length) {
           await pause(ready(next[0]) - Date.now())
-          reply = await attempt(next)
+          reply = await attempt(next) ?? legacy
         }
       }
       if (!reply) throw new RpcUnavailable(failure instanceof Error ? failure.message : 'RPC unavailable', { cause: failure })
       if (reply.url !== urls[0]) urls.reverse()
-      return reply.result
+      return reply
     } finally {
       stop.abort()
     }
@@ -126,7 +148,7 @@ export function stateReader(call: ReturnType<typeof reader>) {
   }
 }
 export function networkId(network: Network, passphrase?: string) {
-  return base64(hash(passphrase ?? (network === 'mainnet' ? Networks.PUBLIC : Networks.TESTNET)))
+  return base64(hash(passphrase ?? passphrases[network]))
 }
 export async function networkSettings(fetchState: FetchState) {
   const id = xdr.ConfigSettingId
@@ -151,12 +173,26 @@ export async function networkSettings(fetchState: FetchState) {
   }
 }
 export async function pin({ network = 'mainnet', rpcUrls, passphrase, signal }: Options, shared?: FetchState) {
-  const call = reader(network, rpcUrls, signal)
+  const read = requests(network, rpcUrls, signal)
+  const info = read('getNetwork')
+  let otherNetwork: Promise<unknown> | undefined
+  const call = async (method: Method, params = {}) => {
+    const reply = await read(method, params)
+    // A custom backup may serve a different network. Check it once if it supplies data.
+    if (rpcUrls && reply.url !== (await info).url) {
+      otherNetwork ??= reader(network, [reply.url], signal)('getNetwork')
+      try { await otherNetwork } catch (error) { otherNetwork = undefined; throw error }
+    }
+    return reply.result
+  }
   const fetchState = shared ?? stateReader(call)
-  const [settings, head] = await Promise.all([networkSettings(fetchState), call('getLatestLedger')])
+  const [settings, health, { result }] = await Promise.all([networkSettings(fetchState), call('getHealth'), info])
+  const head = health.latestLedgerCloseTime === undefined ? await call('getLatestLedger') : undefined
   const ledger: Ledger = {
-    network: networkId(network, passphrase), protocol: head.protocolVersion, seq: head.sequence,
-    time: Number(head.closeTime), reserve: xdr.LedgerHeader.fromXDR(head.headerXdr, 'base64').baseReserve,
+    network: networkId(network, passphrase), protocol: result.protocolVersion,
+    seq: head ? head.sequence : health.latestLedger,
+    time: Number(head ? head.closeTime : health.latestLedgerCloseTime),
+    reserve: head ? xdr.LedgerHeader.fromXDR(head.headerXdr, 'base64').baseReserve : baseReserve,
     ...settings
   }
   return { ledger, fetchState }

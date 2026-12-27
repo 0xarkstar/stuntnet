@@ -71,8 +71,10 @@ ledger 66,202,263. The sample across 66,202,262–66,202,264 then matched all
 50 successful contract calls across the parallel transaction sets, and
 prefers distinct contracts. It batches state reads and looks for later
 changes to recover read-only values. It reports mismatches with transaction
-hashes and leaves the fixture untouched. It uses only `getLatestLedger`,
-`getLedgerEntries` and `getLedgers`. Results depend on available history,
+hashes and leaves the fixture untouched. It opens a [session](limits.md)
+with `getHealth`, `getNetwork` and `getLedgerEntries` (with a
+`getLatestLedger` fallback for older servers). It reads the actual header
+of each sampled ledger via `getLedgers`. Results depend on available history,
 provider limits and the contracts selected.
 
 ### Recording budget regression

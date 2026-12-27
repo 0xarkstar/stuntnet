@@ -2,10 +2,10 @@ import { readFileSync } from 'node:fs'
 import { xdr } from '@stellar/stellar-sdk'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { blend, createSession, Session, soroswap, usdc, xlm } from '@stuntnet/core'
-import { Bench, onMainnet } from '../src/bench.ts'
-import { holders, unit } from '../src/common.ts'
-import { copies } from '../src/copies.ts'
-import { balanceKeys, instance, pool, quoteKeys, sampleKeys } from '../src/hints.ts'
+import { Bench, onMainnet } from '../../shared/bench.ts'
+import { holders, unit } from '../../shared/common.ts'
+import { copies } from '../../shared/copies.ts'
+import { balanceKeys, instance, pool, quoteKeys, sampleKeys } from '../../shared/hints.ts'
 import { replay } from './tape.ts'
 
 const as = holders[0]
@@ -109,7 +109,7 @@ it('shares only recent mainnet reads and preserves the source of each key', asyn
   const mock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
     const reply = await (await answer(url, init)).json()
     requests.push(JSON.parse(init!.body as string).params.keys ?? [])
-    if (reply.result.latestLedger) reply.result.latestLedger = ++seq
+    if (reply.result.entries) reply.result.latestLedger = ++seq
     return Response.json(reply)
   })
   const page = copies()
@@ -121,11 +121,11 @@ it('shares only recent mainnet reads and preserves the source of each key', asyn
   const result = await c.preview({ contract: usdc, fn: 'symbol', args: [], as: holders[0] })
   expect(result.readLedgers[token]).toBe(104)
   expect(result.ledgers).toEqual([104])
-  expect(requests.slice(2)).toEqual([[token], [other], [token, other]])
-  expect(mock).toHaveBeenCalledTimes(5)
+  expect(requests.slice(3)).toEqual([[token], [other], [token, other]])
+  expect(mock).toHaveBeenCalledTimes(6)
   await vi.advanceTimersByTimeAsync(6000)
   await (await page.open()).getEntries([token])
-  expect(mock).toHaveBeenCalledTimes(8)
+  expect(mock).toHaveBeenCalledTimes(10)
 })
 
 it('a missing or extra hint changes neither the swap nor the exported state', async () => {
@@ -140,7 +140,7 @@ it('a missing or extra hint changes neither the swap nor the exported state', as
     expect({ ...await copy.call(swap), ms: 0 }).toEqual({ ...expected, ms: 0 })
     expect(await copy.exportWorld()).toEqual(await plain.exportWorld())
   }
-  const batches = () => spy.mock.calls.slice(3).map(([, init]) => JSON.parse(init!.body as string).params.keys.sort())
+  const batches = () => spy.mock.calls.slice(4).map(([, init]) => JSON.parse(init!.body as string).params.keys.sort())
   await check(first)
   expect(batches()).toEqual([[instance(soroswap)], hints.sort()])
   await check(await page.open(hints))

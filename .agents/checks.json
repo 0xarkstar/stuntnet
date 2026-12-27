@@ -5,6 +5,7 @@
     { "name": "core-test", "argv": ["npm", "run", "core-test"], "timeout_ms": 120000 },
     { "name": "core-typecheck", "argv": ["npm", "run", "core-typecheck"], "timeout_ms": 120000 },
     { "name": "rpc-test", "argv": ["npm", "run", "rpc-test"], "timeout_ms": 120000 },
+    { "name": "mcp-test", "argv": ["npm", "run", "mcp-test"], "timeout_ms": 120000 },
     { "name": "accuracy", "argv": ["npm", "run", "accuracy"], "timeout_ms": 120000 },
     { "name": "web-test", "argv": ["npm", "run", "web-test"], "timeout_ms": 300000 },
     { "name": "web-typecheck", "argv": ["npm", "run", "web-typecheck"], "timeout_ms": 300000 },

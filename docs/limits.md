@@ -49,13 +49,23 @@ Use a Worker for long-running browser sessions.
 
 ## Ledger, state and time
 
-- Creation pins protocol, ledger number, close time, transaction CPU and
-  memory limits, and both host cost tables. Public endpoints
-  serve current state. Keys first discovered later can be newer than that
-  header. The session caches absence, values and TTLs. On network failure,
-  timeout, HTTP 403, 429 or 5xx, or a JSON-RPC error it tries a second
-  provider if configured.
-  Only the first two URLs are used. If all attempts fail this way, the
+- Opening a new copy makes three parallel reads. One `getHealth` reply
+  supplies the ledger number and close time. `getNetwork` supplies the
+  protocol version and must match the selected network's passphrase.
+  `getLedgerEntries` supplies TTL settings, transaction CPU and memory
+  limits, and both host cost tables.
+- New copies assume a base reserve of 5,000,000 stroops (0.5 XLM).
+  Validators can change this network parameter by vote. If older servers
+  omit the close time and no complete health reply is available, the copy
+  uses `getLatestLedger` for the ledger number, close time and header
+  reserve. Saved copies keep their recorded reserve.
+- Public endpoints serve current state. Keys first discovered later can
+  be newer than the pinned ledger. The session caches absence, values and
+  TTLs. Each read has a six-second deadline. On network failure, timeout,
+  HTTP 403, 429 or 5xx, a JSON-RPC error or an invalid reply, it tries a
+  second provider if configured. Only the first two URLs are used.
+  When opening a new copy, a second custom provider that supplies data
+  gets its own passphrase check. If all attempts fail, the
   operation rejects with an error named `RpcUnavailable`, including during
   a call or preview.
 - Discovery treats unknown keys as absent temporarily and discards the
@@ -68,7 +78,7 @@ Use a Worker for long-running browser sessions.
   the RPC ledger that supplied its value or absence. A local write or
   deletion reads as `null`. This excludes speculative reads. Results list
   the source ledger numbers of cached entries in `ledgers`. `mixed` means
-  the cache spans multiple source ledgers. The pinned header can differ
+  the cache spans multiple source ledgers. The pinned ledger can differ
   even if all entries came from a single batch.
 - `advance(seconds)` adds whole seconds and rounds up to one ledger per
   five seconds. Deadlines, time-dependent contract logic and TTL expiration
@@ -79,7 +89,7 @@ Use a Worker for long-running browser sessions.
 - Await operations before calling `advance`, `undo` or `reset`. Undo removes
   one committed history item. Reset returns to the initial clock and drops
   writes and overrides while retaining cached reads. Create a new session
-  to refresh the header and cache.
+  to refresh the ledger and cache.
 
 ## Authorization, balances and replay
 
@@ -111,9 +121,11 @@ validity and fees are outside the host call. See [local RPC](rpc.md).
 ## Sharing
 
 Export stores the original ledger context, reads, deletions, TTLs, local
-uploads, call return values and undo history in gzip and base64url. Existing network code is
-fetched by hash and checked on import. The original metadata and TTL are
-retained. Import fails if that code is unavailable. Sessions created with
+uploads, call return values and undo history in gzip and base64url.
+Import checks network code by hash. The browser can reuse matching Wasm
+bundled with the sample. Other code is fetched by hash. Import retains
+the original metadata and TTL and fails if the code is unavailable.
+Sessions created with
 network budgets reload the limits and cost tables from RPC on import,
 even for local code. A shared string cannot set arbitrary execution costs.
 Legacy snapshots without budget settings use host defaults. New reads still use

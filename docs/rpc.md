@@ -47,7 +47,7 @@ if (result.status === 'SUCCESS') console.log(scValToNative(result.returnValue))
 
 | JSON-RPC method | Behaviour |
 | --- | --- |
-| `getHealth`, `getNetwork`, `getLatestLedger` | Session status and clock. Ledger headers are synthetic with empty consensus and transaction metadata. |
+| `getHealth`, `getNetwork`, `getLatestLedger` | Session status and clock. `getHealth` includes `latestLedgerCloseTime` in Unix seconds as a string. Ledger headers are synthetic with empty consensus and transaction metadata. |
 | `getLedgerEntries` | Reads local and cached state, fetching unknown keys. Expired entries are omitted. |
 | `simulateTransaction` | Executes without committing and returns the footprint, diagnostics, recorded authorizations and result. |
 | `sendTransaction` | Applies a successful invocation once, returning `PENDING`. A repeated hash returns `DUPLICATE`. Errors return immediately. |

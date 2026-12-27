@@ -1,7 +1,7 @@
 import { hash, nativeToScVal, xdr } from '@stellar/stellar-sdk'
 import { usdc, type Session } from '@stuntnet/core'
-import { balanceKeys, blnd, codeKey, dataKey, instance, issuerKey } from './hints.ts'
-import { holders, unit } from './common.ts'
+import { balanceKeys, blnd, codeKey, dataKey, instance, issuerKey } from '../../shared/hints.ts'
+import { holders, unit } from '../../shared/common.ts'
 
 /** The pool that lost 717,518.92 USDC on 25 August 2026. */
 const original = 'CAS3FL6TLZKDGGSISDBWGGPXT3NRR4DYTZD7YOD3HMYO6LTJUVGRVEAM'

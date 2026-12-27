@@ -8,5 +8,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["core/**/*.ts", "rpc/**/*.ts"]
+  "include": ["core/**/*.ts", "rpc/**/*.ts", "mcp/**/*.ts"]
 }

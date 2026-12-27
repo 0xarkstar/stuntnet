@@ -1,7 +1,7 @@
 import { contract as sdk, Address, hash, Keypair, Networks, Operation, rpc, scValToNative, TransactionBuilder, xdr } from '@stellar/stellar-sdk'
 import { createSession, soroswap, usdc, xlm } from '@stuntnet/core'
-import { constructorValues, functions } from './bench.ts'
-import { show, toArgs } from './spec.ts'
+import { constructorValues, functions } from '../../shared/bench.ts'
+import { show, toArgs } from '../../shared/spec.ts'
 
 /** Testnet has its own deployments. Soroswap publishes these in soroswap/core. */
 const twins: Record<string, string> = {

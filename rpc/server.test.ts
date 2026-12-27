@@ -95,6 +95,9 @@ it('applies TTL operations only on send and restores archived code', async () =>
   expect(await ttl()).toBe(initial + 100)
   await call('stuntnet_advance', { seconds: (initial + 101 - ledger) * 5 })
   const advanced = await client.getLatestLedger()
+  expect(await call('getHealth')).toMatchObject({
+    latestLedger: advanced.sequence, latestLedgerCloseTime: String(advanced.headerXdr.scpValue.closeTime)
+  })
   expect(advanced.headerXdr.ledgerSeq).toBeGreaterThan(initial + 100)
   expect(await ttl()).toBeUndefined()
   await send(Operation.restoreFootprint(), new SorobanDataBuilder().setReadWrite([key]).build())

@@ -1,0 +1,4 @@
+The saved run includes the unmodified Soroswap router and pair Wasm
+from https://github.com/soroswap/core/tree/main/public/mainnet-deployment-2024-03
+Copyright 2022 Stellar Development Foundation
+Licensed under the Apache License, Version 2.0 (see LICENSE).

@@ -1,5 +1,6 @@
 import { hash, StrKey, xdr } from '@stellar/stellar-sdk'
 import { type FetchState, base64, enc, networkId, networkSettings, reader, stateReader } from './state.ts'
+import { reportSchema, type TrialLog } from './report.ts'
 import { InputError, type HistoryItem, type Ledger, type Network, type Options, type State } from './types.ts'
 
 export interface Action {
@@ -12,6 +13,7 @@ interface World {
   base: State
   sources: Record<string, number>
   actions: Action[]
+  report?: TrialLog
 }
 
 function check(valid: unknown): asserts valid {
@@ -99,6 +101,7 @@ function strip(state: State, remote: Set<string>) {
 const maxSize = 16 * 1024 * 1024
 export async function pack(world: World) {
   const { base, actions } = world
+  if (world.report) reportSchema.parse(world.report)
   const remote = new Set(Object.keys(base).filter(k => base[k] && xdr.LedgerKey.fromXDR(k, 'base64').type === 'contractCode'))
   // User uploads can coincide with a hash already available on the network.
   for (const { item, writes } of actions) {
@@ -146,12 +149,14 @@ async function parse(encoded: string) {
   return JSON.parse(json + decoder.decode())
 }
 
-export async function unpack(encoded: string, options: Options, shared?: FetchState): Promise<World> {
+// A visitor can read the saved trials before any RPC-dependent restoration.
+export async function readWorld(encoded: string, options: Options) {
   const world = await parse(encoded)
   record(world)
   const { version, network, initial, base, sources, actions } = world
   check(version === 1 && (network === 'mainnet' || network === 'testnet'))
   check(!options.network || options.network === network)
+  if (world.report !== undefined) world.report = reportSchema.parse(world.report)
   record(initial, ['network', 'seq', 'time', 'protocol', 'reserve', 'max', 'persistent', 'temp', 'budget'])
   check(initial.budget === undefined || initial.budget === true)
   check(initial.network === networkId(network, options.passphrase))
@@ -197,6 +202,12 @@ export async function unpack(encoded: string, options: Options, shared?: FetchSt
       clock = advanceClock(clock, item.seconds)
     }
   }
+  return { world: world as unknown as World, needed }
+}
+
+export async function unpack(encoded: string, options: Options, shared?: FetchState): Promise<World> {
+  const { world, needed } = await readWorld(encoded, options)
+  const { network, initial } = world
   const fetchState = shared ?? stateReader(reader(network, options.rpcUrls, options.signal))
   if (initial.budget) initial.budget = (await networkSettings(fetchState)).budget
   const keys = [...needed.keys()]
@@ -217,5 +228,5 @@ export async function unpack(encoded: string, options: Options, shared?: FetchSt
       }
     }
   }
-  return world as unknown as World
+  return world
 }

@@ -17,6 +17,7 @@ jobs:
       - run: rustup toolchain install 1.94.1 --profile minimal --target wasm32-wasip1,wasm32v1-none
       - run: npm ci
       - run: npm run engine-test
+      - run: npm run mcp-test
       - name: Rebuild and compare the sample contract
         run: |
           curl -fsSL https://github.com/stellar/stellar-cli/releases/download/v30.1.0/stellar-cli-30.1.0-aarch64-apple-darwin.tar.gz -o "$RUNNER_TEMP/stellar.tar.gz"

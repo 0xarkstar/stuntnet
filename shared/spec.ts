@@ -1,4 +1,5 @@
 import { contract, xdr } from '@stellar/stellar-sdk'
+import { json } from '../core/report.ts'
 
 type Type = xdr.ScSpecTypeDef
 type Spec = contract.Spec
@@ -113,9 +114,5 @@ export function show(value: unknown): string {
   if (value === undefined || value === null) return 'nothing'
   if (typeof value === 'string') return value || '""'
   if (typeof value === 'bigint' || typeof value === 'number') return String(value).replace(/\B(?=(\d{3})+$)/g, ',')
-  return JSON.stringify(value, (_, v) => {
-    if (typeof v === 'bigint') return String(v)
-    if (v instanceof Uint8Array) return Array.from(v, b => b.toString(16).padStart(2, '0')).join('')
-    return v instanceof Map ? [...v] : v
-  }, 1).replace(/\n\s*/g, ' ')
+  return json(value, 1).replace(/\n\s*/g, ' ')
 }

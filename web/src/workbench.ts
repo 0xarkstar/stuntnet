@@ -1,15 +1,14 @@
 import './workbench.css'
 import { known } from '../../core/known.ts'
 import { arrow, network } from './art.ts'
-import type { Fn, Loaded, Outcome, Row, Step, Token } from './bench.ts'
+import type { Fn, Loaded, Outcome, Row, Step, Token } from '../../shared/bench.ts'
 import { run } from './client.ts'
-import { amount, clock, escapeHtml as esc, ledger, short, trouble } from './format.ts'
-import type { Field } from './spec.ts'
+import { amount, clock, escapeHtml as esc, ledger, short, trouble } from '../../shared/format.ts'
+import type { Field } from '../../shared/spec.ts'
 import type { Published } from './testnet.ts'
-import { holders, unreachable } from './common.ts'
+import type { Preview } from './report.ts'
+import { holders, longest, unreachable } from '../../shared/common.ts'
 
-/** Browsers take longer links, but chat apps and mail cut them. */
-const longest = 30_000
 const hundred = '1000000000'
 const large = '5,000'
 
@@ -46,6 +45,7 @@ const state = {
 }
 let paint = (_moved?: boolean) => {}
 let refreshPrice = () => {}
+let displayReport: (preview: Preview, encoded: string) => void
 /** The function of our own sample that gets a sentence in place of fields. */
 const sentence = () => state.loaded?.address === state.sample && /^(swap_with_floor|quote)$/.test(state.fn) ? state.fn : ''
 const cell = (r: Row) => r.asset + r.address
@@ -311,24 +311,42 @@ async function take(name: string, wasm: Uint8Array) {
 }
 async function file(f: File) {
   if (!f.name.endsWith('.stuntnet')) return take(f.name, new Uint8Array(await f.arrayBuffer()))
-  return restore(await f.text())
+  const origin = location.hash
+  const encoded = await f.text()
+  if (location.hash === origin) return restore(encoded)
 }
-async function restore(encoded: string) {
-  const opened = await run('openWorld', encoded).catch(e => {
+async function restore(encoded?: string, resume = false) {
+  const open = async () => {
+    if (!resume && encoded !== undefined) {
+      const origin = location.hash
+      const preview = await run('previewWorld', encoded)
+      if (location.hash !== origin) return
+      if (preview) {
+        displayReport(preview, encoded)
+        return
+      }
+    }
+    return run('openWorld', encoded)
+  }
+  const opened = await open().catch(e => {
     const reason = unreachable(e) ? trouble(e) : 'The copy is damaged or was made by another version.'
     if (state.loaded || state.pending || state.info) state.error = reason + ' Your copy is unchanged.'
     else state.broken = reason
   })
   if (!opened) return true
+  entered = resume ? undefined : encoded
   const { info, steps, loaded, outcome, rows, caller, fn } = opened
   Object.assign(state, { info, steps, broken: '', typed: {}, built: {}, sample: '', pool: '', shared: true, loaded: undefined, pending: undefined })
   if (loaded) {
     show(loaded, loaded.fns.find(f => f.name === fn)?.name)
-    if (outcome) {
-      Object.assign(state, { outcome, rows, caller })
+    state.built[loaded.address] = opened.typed
+    if (caller) state.caller = caller
+    if (outcome || rows.length) {
+      Object.assign(state, { outcome, rows })
       if (rows.length) void compare()
     }
   }
+  if (!rows.length && !resume) refreshPrice()
   state.note = steps.length ? 'You opened a shared copy. Its changes are listed here.' : 'You opened a shared copy without changes.'
   return true
 }
@@ -476,13 +494,15 @@ export function enter(world?: string) {
     return
   }
   if (world === undefined || world === entered) return
-  void act('restore', async () => {
-    const moved = await restore(world)
-    if (!state.error && !state.broken) entered = world
-    return moved
-  })
+  void act('restore', () => restore(world))
 }
-export function connect(app: HTMLElement, render: (moved?: boolean) => void, price: () => void) {
+export async function resume(encoded: string | undefined, testnet: boolean) {
+  await act('restore', () => restore(encoded, true))
+  if (testnet && !state.error && !state.broken && state.loaded) await act('testnet', actions.testnet)
+}
+
+export function connect(app: HTMLElement, render: (moved?: boolean) => void, price: () => void, report: typeof displayReport) {
+  displayReport = report
   paint = render
   refreshPrice = price
   app.addEventListener('click', e => {

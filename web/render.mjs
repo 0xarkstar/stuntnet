@@ -9,8 +9,9 @@ import { fileURLToPath } from 'node:url'
 import { isCode } from '../core/test/code.ts'
 import { reader } from '../core/state.ts'
 import { replayKeys } from './src/comet.ts'
-import { replace, restore } from './test/recording.ts'
+import { answer as recorded, replace, restore } from './test/recording.ts'
 import { workbench } from './test/workbench.mjs'
+import { agent, sharedReport } from './test/report.mjs'
 import { chromium } from 'playwright'
 import { preview } from 'vite'
 
@@ -21,7 +22,7 @@ const out = process.env.CAPTURES
 const add = fileURLToPath(new URL('../core/test/add.wasm', import.meta.url))
 const sizes = [[1440, 900], [1024, 768], [390, 844]]
 const rpc = /mainnet\.sorobanrpc\.com|rpc\.lightsail\.network/
-const tape = record || !existsSync(saved) ? { head: null, entries: {} } : JSON.parse(gunzipSync(readFileSync(saved)).toString())
+const tape = record || !existsSync(saved) ? { head: {}, entries: {} } : JSON.parse(gunzipSync(readFileSync(saved)).toString())
 
 // Comet's code is AGPL-3.0. It is never saved, only read from the network by hash.
 const comet = /^AAAAB(4q8KJEwNcB0Ee1dE05r|9c1wzlfWVEBcs9c)/
@@ -42,16 +43,17 @@ async function answerAt(route, latestLedger) {
     }
   }
   const entries = (params.keys ?? []).map(k => tape.entries[k] ?? fetched[k]).filter(Boolean)
-  const result = method === 'getLatestLedger' ? tape.head : { entries, latestLedger }
+  const result = recorded(method, tape.head, entries, latestLedger)
   return route.fulfill({ json: { jsonrpc: '2.0', id, result }, headers: { 'Access-Control-Allow-Origin': '*' } })
 }
 async function save(response) {
   if (!rpc.test(response.url()) || response.request().method() !== 'POST') return
   const { result } = await response.json()
-  if (result?.headerXdr) {
-    const { metadataXdr, ...head } = result
-    tape.head = head
+  if (result?.status === 'healthy') {
+    tape.head.sequence = result.latestLedger
+    tape.head.closeTime = result.latestLedgerCloseTime
   }
+  if (result?.protocolVersion) tape.head.protocolVersion = result.protocolVersion
   for (const e of result?.entries ?? []) {
     if (comet.test(e.key)) continue
     if (isCode(e.key)) e.xdr = replace(e.xdr, new Uint8Array())
@@ -114,7 +116,7 @@ function reads(page, live, name, start, limit) {
   if (!live && count > limit) throw Error(name + ' exceeded ' + limit + ' POSTs')
 }
 
-async function open([width, height], live) {
+async function open([width, height], live, capture = live) {
   const context = await browser.newContext({ viewport: { width, height }, acceptDownloads: true })
   const page = await context.newPage()
   trace(page)
@@ -134,11 +136,11 @@ async function open([width, height], live) {
   return {
     page,
     async shot(name, fullPage = false) {
-      if (live && out) await page.screenshot({ path: join(out, `${name}-${width}x${height}.png`), fullPage })
+      if (capture && out) await page.screenshot({ path: join(out, `${name}-${width}x${height}.png`), fullPage })
     },
     async check(name) {
       const wide = await page.evaluate(() => {
-        const text = [...document.querySelectorAll('h1, h2, .big, .price, .figures strong, .go, td, #fn')].map(e => {
+        const text = [...document.querySelectorAll('h1, h2, .ticket .wide, .figures strong, .go, td, #fn')].map(e => {
           const range = document.createRange()
           range.selectNodeContents(e)
           return range.getBoundingClientRect().right
@@ -158,39 +160,6 @@ async function open([width, height], live) {
   }
 }
 
-async function whale(size, live) {
-  const t = await open(size, live)
-  const { page } = t
-  const text = async s => (await page.locator(s).innerText()).replace(/\s+/g, ' ').trim()
-  await page.goto(url)
-  await page.locator('.strip-price b').waitFor({ timeout: 60000 })
-  await page.evaluate(() => document.fonts.ready)
-  await t.check('start')
-  await t.steady('start')
-  await t.shot('start')
-  const proof = await page.locator('.proof a').getAttribute('href')
-  if (!proof.endsWith('/blob/main/docs/accuracy.md')) throw Error('50 of 50 links to ' + proof)
-  // Keyboard only: the button is focused, pressed, and focus follows the screen.
-  await page.locator('#whale').press('Enter')
-  await page.locator('#sell').waitFor()
-  const held = await text('.big')
-  await t.check('whale')
-  await t.shot('whale')
-  await page.locator('#sell').press('Enter')
-  await page.locator('.real [role=status]', { hasText: 'Checked again' }).waitFor({ timeout: 60000 })
-  const [real, copy] = [await text('.real .price'), await text('.copy .price')]
-  if (!(parseFloat(copy) < parseFloat(real) / 1000)) throw Error(`No crash: ${copy} beside ${real}`)
-  await page.waitForTimeout(1300)
-  await t.check('sold')
-  await t.shot('sold')
-  console.log(live ? 'live' : 'saved', size[0], '|', await text('h1'), '|', real, '|', copy, '|', await text('.real .fine'))
-  await page.locator('#undo').click()
-  await page.locator('h1', { hasText: 'Undone' }).waitFor()
-  if (await text('.big') !== held) throw Error('Undo did not restore the balance')
-  await t.check('undone')
-  await t.shot('undone')
-  await t.close()
-}
 async function incident(size, live) {
   const t = await open(size, live)
   const { page } = t
@@ -198,14 +167,16 @@ async function incident(size, live) {
   const start = Date.now()
   // One click from the start screen to the result.
   await page.goto(url)
-  await page.getByRole('link', { name: 'Make the same swap' }).press('Enter')
+  await page.locator('a[href="#swap"]').press('Enter')
   await page.locator('.network').waitFor()
   await t.check('comet loading')
   await t.shot('comet-loading')
   const waiting = await page.locator('.meter').boundingBox()
   await page.locator('#fixed, #retry, #same:not([aria-disabled])').waitFor({ timeout: 16000 })
   if (!await page.locator('#fixed').isVisible()) throw Error('The first swap failed')
-  reads(page, live, 'August replay', start, 12)
+  reads(page, live, 'August replay', start, 13)
+  const proof = await page.locator('.proof a').getAttribute('href')
+  if (!proof.endsWith('/blob/main/docs/accuracy.md')) throw Error('50 of 50 links to ' + proof)
   const broken = [await text('#records'), await text('#held')]
   const [records, held] = broken.map(s => Number(s.replace(/\D/g, '')))
   if (held - records !== 101000) throw Error('Unexpected gap: ' + broken)
@@ -235,7 +206,7 @@ async function incident(size, live) {
   // The header link must renew the original pool reading even with a staged copy.
   if (!live) {
     await page.locator('.mark').click()
-    await page.locator('.hero').waitFor()
+    await page.locator('.agent-start').waitFor()
     const next = tape.head.sequence + 100
     await page.context().route(rpc, route => answerAt(route, next))
     await page.locator('nav a[href="#comet"]').click()
@@ -311,6 +282,14 @@ async function bench(size, live) {
   const other = await open(size, live)
   await other.page.goto(link)
   await other.page.locator('.timeline li').nth(1).waitFor({ timeout: 60000 })
+  if (!live) {
+    // The price comparison starts a fresh session after import and needs current entries.
+    for (const request of traces.get(other.page).keys()) {
+      const { method, params } = request.postDataJSON()
+      if (method === 'getHealth' || method === 'getNetwork') break
+      if (params.keys?.some(isCode)) throw Error('Shared sample downloaded the bundled Wasm during import')
+    }
+  }
   if (new URL(link).pathname !== '/stuntnet/') throw Error('Share lost the Pages path')
   await other.page.reload()
   await other.page.locator('.timeline li').nth(1).waitFor({ timeout: 60000 })
@@ -466,11 +445,10 @@ async function limited(size) {
   const busy = r => r.fulfill({ status: 429, headers: { 'Access-Control-Allow-Origin': '*' }, body: '' })
   await page.context().unroute(rpc)
   await page.context().route(rpc, busy)
-  await page.goto(url)
+  await page.goto(url + '#workbench')
   await page.locator('.strip', { hasText: 'limiting requests' }).waitFor()
-  await page.locator('#whale').click()
-  await page.locator('.choices .status', { hasText: 'limiting requests' }).waitFor()
-  await page.getByRole('link', { name: 'Make the same swap' }).click()
+  await page.locator('.mark').click()
+  await page.locator('a[href="#swap"]').click()
   await page.locator('h1', { hasText: 'Couldn’t read the pool' }).waitFor()
   if (!(await page.locator('.lead').innerText()).includes('limiting requests')) throw Error('No reason for the failed read')
   if (out) await page.screenshot({ path: join(out, `comet-error-${size[0]}x${size[1]}.png`) })
@@ -503,16 +481,15 @@ async function limited(size) {
   await page.context().unroute(rpc)
   await page.context().route(rpc, answer)
   await page.locator('.mark').click()
+  await page.locator('nav a[href="#workbench"]').click()
   await page.locator('.strip-price b').waitFor()
-  await page.locator('#whale').click()
-  await page.locator('#sell').waitFor()
   await t.close()
   console.log('rate limit, retry and saved reading at', size[0])
 }
 
 let step = `saved workbench inputs ${sizes[2][0]}`
 async function flows(size, live) {
-  const checks = [whale, bench, incident]
+  const checks = [bench, incident]
   const run = async check => {
     try {
       await check(size, live)
@@ -521,12 +498,9 @@ async function flows(size, live) {
       throw error
     }
   }
-  // Keep the workbench's live comparisons out of the other two pages' opening burst.
-  if (record) {
+  // Keep the workbench's live comparisons out of the replay's opening burst.
+  if (record || live) {
     for (const check of checks) await run(check)
-  } else if (live) {
-    await Promise.all([run(whale), run(incident)])
-    await run(bench)
   } else await Promise.all(checks.map(run))
 }
 
@@ -561,7 +535,17 @@ async function render() {
 }
 
 try {
-  if (!record) await workbench(await open(sizes[2], false), url)
+  if (!record) {
+    await workbench(await open(sizes[2], false), url)
+    for (const size of sizes) {
+      step = 'saved agent run ' + size[0]
+      const t = await open(size, false, true)
+      const start = Date.now()
+      await agent(t, url, () => reads(t.page, false, step, start, 0))
+    }
+    step = 'shared report and retry'
+    await sharedReport(await open(sizes[2], false), url, rpc)
+  }
   if (!offline) await render()
 } catch (error) {
   console.error('Failed:', step)

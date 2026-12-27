@@ -119,7 +119,7 @@ export function service(session: Session) {
     const range = { latestLedger, oldestLedger, oldestLedgerCloseTime, latestLedgerCloseTime: String(session.closeTime) }
     switch (method) {
       case 'getNetwork': return { passphrase, protocolVersion: session.protocol }
-      case 'getHealth': return { status: 'healthy', oldestLedger, latestLedger, ledgerRetentionWindow: latestLedger - oldestLedger + 1 }
+      case 'getHealth': return { status: 'healthy', ...range, ledgerRetentionWindow: latestLedger - oldestLedger + 1 }
       case 'getLatestLedger': return latest(session)
       case 'getLedgerEntries': {
         if (!Array.isArray(params.keys)) throw new RpcError('Expected ledger keys')

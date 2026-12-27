@@ -1,7 +1,7 @@
 import { arrow, network } from './art.ts'
 import { run } from './client.ts'
 import type { Books, Same, Stage } from './comet.ts'
-import { amount, clock, escapeHtml, ledger, trouble } from './format.ts'
+import { amount, clock, escapeHtml, ledger, trouble } from '../../shared/format.ts'
 
 const state = {
   stage: undefined as Stage | undefined,

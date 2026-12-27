@@ -8,8 +8,9 @@ licenses. The lockfiles pin the versions used by the checks.
 | soroban-env-host 30.0.1, stellar-xdr 30.0.0 | Apache-2.0 |
 | base64 0.22.1, serde_json 1.0.157 | MIT or Apache-2.0 |
 | @stellar/stellar-sdk 17.5.0 | Apache-2.0, with MIT notices for included base58 code |
+| @modelcontextprotocol/sdk 1.32.3, zod 4.6.7 | MIT |
 | TypeScript | Apache-2.0 |
-| @types/node, tsx, Vitest | MIT |
+| @types/node, esbuild, tsx, Vitest | MIT |
 
 The WASI module is compiled from [engine](../engine). With Rust 1.94.1,
 run `sh engine/build.sh` to regenerate it or `npm run engine-test` to

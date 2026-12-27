@@ -14,9 +14,6 @@ export const clock = (ms: number) => new Date(ms).toISOString().slice(11, 19) + 
 export const ledger = (n: number) => n.toLocaleString('en-US')
 export function trouble(e: unknown) {
   const message = e instanceof Error ? e.message : String(e)
-  if (message === 'No large holder found') {
-    return 'We checked two accounts. Neither can sell 100,000 USDC right now. Choose “Make the same swap” to try a pool with preset balances.'
-  }
   if (unreachable(e)) {
     return message.includes('429') ? 'The public Stellar server is limiting requests. Wait a moment, then try again.'
       : 'The public Stellar server did not answer. Try again.'

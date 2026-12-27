@@ -1,8 +1,8 @@
 import { Address, Asset, Contract, xdr } from '@stellar/stellar-sdk'
-import { soroswap, usdc, xlm } from '@stuntnet/core'
-import { enc } from '../../core/state.ts'
+import { pool, soroswap, usdc, xlm } from '@stuntnet/core'
+import { enc } from '../core/state.ts'
 
-export const pool = 'CAM7DY53G63XA4AJRS24Z6VFYAFSSF76C3RZ45BE5YU3FQS5255OOABP'
+export { pool } from '../core/known.ts'
 export const blnd = 'CD25MNVTZDL4Y3XBCPCJXGXATV5WUHHOWMYFF4YBEGU5FCPGMYTVG5JY'
 const assets = new Map([
   [usdc, new Asset('USDC', 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN')],

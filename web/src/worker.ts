@@ -1,34 +1,49 @@
-import { createSession, RpcUnavailable, type Session } from '@stuntnet/core'
-import type { FetchState } from '../../core/state.ts'
+import { xdr } from '@stellar/stellar-sdk'
+import { createSession, replay, RpcUnavailable, type Session, type State } from '@stuntnet/core'
+import { base64, type FetchState } from '../../core/state.ts'
 import sampleUrl from '../../examples/floor_swap/floor_swap.wasm?url'
-import { copies } from './copies.ts'
-import { holders } from './common.ts'
-import { quoteKeys, sampleKeys } from './hints.ts'
-import { Bench, constructorFields, onMainnet, type Row } from './bench.ts'
+import { copies } from '../../shared/copies.ts'
+import { engine } from '../../core/wasm.ts'
+import { readWorld } from '../../core/world.ts'
+import saved from './saved.stuntnet?raw'
+import recorded from './saved-entries.json'
+import { quoteKeys } from '../../shared/hints.ts'
+import { Bench, constructorFields, onMainnet, type Row } from '../../shared/bench.ts'
 import { books, replayKeys, readPool, same, stage, type Stage } from './comet.ts'
 import { publish, translate } from './testnet.ts'
-import { load, price, sell, undo, type World } from './whale.ts'
+import { versions } from './versions.ts'
+import { price } from './price.ts'
 
 const page = copies()
 const setupTime = 14000
 let sampleReads: FetchState | undefined
 const benchReads: FetchState = (keys, refresh) => (sampleReads ?? page.entries)(keys, refresh)
-let session: Session | undefined
-let world: World | undefined
 let bench: Promise<Bench> | undefined
 let comet: { session: Session, pools: Stage } | undefined
 
-function ready() {
-  if (!session || !world) throw Error('Not loaded')
-  return [session, world.address] as const
+// Only the packaged run can use saved settings. Other copies can reuse
+// bundled Wasm during import because unpack verifies it by hash.
+async function restore(encoded: string) {
+  let opening = true
+  const b = await Bench.open(encoded, async (keys, refresh) => {
+    if (!opening) return benchReads(keys, refresh)
+    const entries = recorded as unknown as State
+    if (encoded !== saved && !keys.every(k => entries[k] && xdr.LedgerKey.fromXDR(k, 'base64').type === 'contractCode')) {
+      return benchReads(keys, refresh)
+    }
+    if (keys.some(k => !Object.hasOwn(entries, k))) throw Error('Missing saved entry')
+    return { base: entries, seq: 0 }
+  })
+  opening = false
+  return b
 }
+
 function open() {
   const opening = page.open([], benchReads).then(s => new Bench(s))
   bench = opening
   opening.catch(() => { if (bench === opening) bench = undefined })
   return opening
 }
-/** The workbench has its own copy, apart from the whale's. */
 const copy = () => bench ?? open()
 
 async function prepared(keys: string[]) {
@@ -39,12 +54,20 @@ async function prepared(keys: string[]) {
 
 type Say = (step: string) => void
 const ops = {
-  async load() {
-    session = await prepared(sampleKeys(holders[0]))
-    return world = await load(session)
+  async warm() { await engine() },
+  async previewWorld(encoded = saved) {
+    const { world: { report, initial, sources, actions } } = await readWorld(encoded, { network: 'mainnet' })
+    if (!report) return
+    const last = actions.findLast(a => a.item.kind === 'deploy')?.item
+    return { report, initial, files: versions(report.steps), ledgers: [...new Set(Object.values(sources))],
+      contract: last?.kind === 'deploy' ? last.contract : undefined }
   },
-  sell: () => sell(...ready()),
-  undo: () => undo(...ready()),
+  async repeat(encoded = saved, say: Say) {
+    const report = (await restore(encoded)).session.report
+    if (!report) throw Error('No trials to replay')
+    await engine()
+    await replay(report, result => say(JSON.stringify(result.same ? { same: true } : result)))
+  },
   quote: async () => price(await prepared(quoteKeys)),
   /** A new session has no changes of ours, so this is mainnet as it is now. */
   mainnet: async () => price(await createSession()),
@@ -76,12 +99,26 @@ const ops = {
   },
 
   bench: async () => (await copy()).info,
-  async openWorld(encoded: string) {
-    const b = await Bench.open(encoded, benchReads)
-    const story = await b.story()
+  async openWorld(encoded = saved) {
+    const b = await restore(encoded)
+    const report = b.session.report
+    const story = await b.story(!!report)
+    const loaded = story.loaded
+    const deployment = report?.steps.findLast(s => s.input.kind === 'deploy' &&
+      s.outcome.status === 'accepted' && s.outcome.value === loaded?.address)?.input
+    let typed: string[] = []
+    if (loaded && deployment?.kind === 'deploy') {
+      const wasm = await b.wasm(loaded.address)
+      if (!wasm || base64(wasm) !== deployment.wasm) throw Error('Deployment file differs')
+      const args = deployment.args
+      typed = constructorFields(wasm).map(({ name, kind }, i) => {
+        const value = Array.isArray(args) ? args[i] : args[name]
+        return kind === 'json' ? JSON.stringify(value) : String(value ?? '')
+      })
+    }
     if (story.loaded && !story.loaded.fns.length) throw Error('This contract has no functions to call')
     bench = Promise.resolve(b)
-    return { info: b.info, ...story }
+    return { info: b.info, typed, ...story }
   },
   contract: async (address: string) => (await copy()).load(address),
   constructorFields: async (wasm: Uint8Array) => constructorFields(wasm),

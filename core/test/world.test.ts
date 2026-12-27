@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs'
 import { brotliDecompressSync, gzipSync, gunzipSync } from 'node:zlib'
 import { expect, test, vi } from 'vitest'
-import { xdr } from '@stellar/stellar-sdk'
+import { Networks, xdr } from '@stellar/stellar-sdk'
 import { createSession, importWorld, soroswap, usdc, xlm } from '../index.ts'
-import { enc } from '../state.ts'
+import { enc, networkId, pin } from '../state.ts'
 import { fixture, snapshot, user } from './fixture.ts'
 
 const decode = (s: string) => JSON.parse(gunzipSync(Buffer.from(s, 'base64url')).toString())
@@ -90,18 +90,23 @@ test('even a user upload matching upstream code can reopen offline', async () =>
   expect(await copy.spec(id)).toEqual(await s.spec(id))
 })
 
-test('loads the network budget again on import and rejects user-supplied limits', async () => {
+function budgetFixture() {
   const file = readFileSync(new URL('../../accuracy/budget.json.br', import.meta.url))
   const { headers, settings } = JSON.parse(brotliDecompressSync(file).toString())
   const header = xdr.LedgerHeaderHistoryEntry.fromXDR(Object.values(headers)[0] as string, 'base64').header
+  return { header, settings }
+}
+
+test('loads the network budget again on import and rejects user-supplied limits', async () => {
+  const { header, settings } = budgetFixture()
   const rpc = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_, options) => {
     const { method, params } = JSON.parse(String(options?.body))
-    if (method === 'getLatestLedger') {
-      return Response.json({ jsonrpc: '2.0', id: 1, result: {
-        headerXdr: enc(header), sequence: header.ledgerSeq, protocolVersion: header.ledgerVersion,
-        closeTime: String(header.scpValue.closeTime)
-      } })
-    }
+    if (method === 'getHealth') return Response.json({ jsonrpc: '2.0', id: 1, result: {
+      status: 'healthy', latestLedger: header.ledgerSeq, latestLedgerCloseTime: String(header.scpValue.closeTime)
+    } })
+    if (method === 'getNetwork') return Response.json({ jsonrpc: '2.0', id: 1, result: {
+      passphrase: Networks.PUBLIC, protocolVersion: header.ledgerVersion
+    } })
     expect(method).toBe('getLedgerEntries')
     expect(params.keys.sort()).toEqual(Object.keys(settings.base).sort())
     const entries = params.keys.map((key: string) => {
@@ -112,16 +117,64 @@ test('loads the network budget again on import and rejects user-supplied limits'
   })
   try {
     const [session, other] = await Promise.all([createSession(), createSession()])
-    expect(rpc).toHaveBeenCalledTimes(2)
+    expect(rpc).toHaveBeenCalledTimes(3)
     other.advance(5)
     expect(session.ledger).toBe(header.ledgerSeq)
     const saved = await session.exportWorld()
     const restored = await importWorld(saved)
     expect(await restored.exportWorld()).toBe(saved)
-    expect(rpc).toHaveBeenCalledTimes(3)
+    expect(rpc).toHaveBeenCalledTimes(4)
     const world = decode(saved)
+    expect(world.initial).toMatchObject({
+      time: Number(header.scpValue.closeTime), protocol: header.ledgerVersion, reserve: 5_000_000
+    })
+    world.initial.reserve = 6_000_000
+    const prior = await importWorld(encode(world))
+    expect(decode(await prior.exportWorld()).initial.reserve).toBe(6_000_000)
     world.initial.budget = { compute: 'forged' }
     await expect(importWorld(encode(world))).rejects.toThrow('Invalid world')
+  } finally { rpc.mockRestore() }
+})
+
+test('a custom fallback cannot supply a clock from another network', async () => {
+  const { settings } = budgetFixture()
+  const rpcUrls = ['https://one.invalid', 'https://two.invalid']
+  const rpc = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
+    const { method } = JSON.parse(String(options?.body))
+    if (method === 'getHealth' && url === rpcUrls[0]) return new Response(null, { status: 503 })
+    const result = method === 'getNetwork'
+      ? { passphrase: url === rpcUrls[0] ? Networks.PUBLIC : Networks.TESTNET, protocolVersion: 30 }
+      : { status: 'healthy', latestLedger: 25, latestLedgerCloseTime: '123' }
+    return Response.json({ jsonrpc: '2.0', id: 1, result })
+  })
+  try {
+    await expect(pin({ rpcUrls }, async () => settings)).rejects.toThrow(/two[.]invalid.*mainnet/)
+  } finally { rpc.mockRestore() }
+})
+
+test('an older RPC without a health close time supplies the clock and reserve via its header', async () => {
+  const { header, settings } = budgetFixture()
+  const replies = {
+    getHealth: { status: 'healthy', latestLedger: header.ledgerSeq - 1 },
+    getNetwork: { passphrase: Networks.TESTNET, protocolVersion: header.ledgerVersion },
+    getLatestLedger: { sequence: header.ledgerSeq, closeTime: String(header.scpValue.closeTime),
+      headerXdr: enc(new xdr.LedgerHeader({ ...header, baseReserve: 6_000_000 })) }
+  }
+  const rpcUrls = ['https://one.invalid', 'https://two.invalid']
+  const rpc = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
+    const method: keyof typeof replies = JSON.parse(String(options?.body)).method
+    const result = url === rpcUrls[0] && method === 'getLatestLedger'
+      ? { ...replies.getLatestLedger, closeTime: 'invalid' } : replies[method]
+    return Response.json({ jsonrpc: '2.0', id: 1, result })
+  })
+  try {
+    const { ledger } = await pin({ network: 'testnet', passphrase: 'local' }, async () => settings)
+    expect(ledger).toMatchObject({ network: networkId('testnet', 'local'), protocol: header.ledgerVersion,
+      time: Number(header.scpValue.closeTime), seq: header.ledgerSeq, reserve: 6_000_000 })
+    expect(rpc).toHaveBeenCalledTimes(3)
+
+    const other = await pin({ network: 'testnet', rpcUrls, passphrase: 'local' }, async () => settings)
+    expect(other.ledger).toEqual(ledger)
   } finally { rpc.mockRestore() }
 })
 

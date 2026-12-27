@@ -1,10 +1,10 @@
 import { Session, type State } from '@stuntnet/core'
-import { pin, reader, stateReader, type FetchState } from '../../core/state.ts'
+import { pin, reader, stateReader, type FetchState } from '../core/state.ts'
 
 // Share pending reads and about one ledger's worth of replies in this worker.
 // Only keys actually requested by a session enter its base and exported world.
 const lifetime = 5000
-export function copies() {
+export function copies(singleLedger = false) {
   let opening: ReturnType<typeof pin> | undefined
   const read = stateReader(reader('mainnet'))
   const recent = new Map<string, ReturnType<typeof read>>()
@@ -46,7 +46,7 @@ export function copies() {
       opening.then(() => setTimeout(clear, lifetime), clear)
     }
     const [{ ledger }] = await Promise.all([opening, fetchState(hints)])
-    return new Session('mainnet', ledger, fetchState)
+    return new Session('mainnet', ledger, fetchState, singleLedger)
   }
   return { open, entries, until }
 }

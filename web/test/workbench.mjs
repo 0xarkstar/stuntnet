@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { xdr } from '@stellar/stellar-sdk'
 import { usdc } from '../../core/known.ts'
-import { holders } from '../src/common.ts'
+import { holders } from '../../shared/common.ts'
 
 // (func (export "echo") (param i64) (result i64) local.get 0)
 // Reuse the environment version of the bundled add contract.
